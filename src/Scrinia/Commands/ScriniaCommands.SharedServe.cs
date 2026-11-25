@@ -35,7 +35,9 @@ public sealed class SharedServeCommands
         var server = new SharedServer(workspaceConfig, registry, runtimeFactory);
         adapter.ValidateStartup(server);
 
-        var builder = Host.CreateApplicationBuilder();
+        // Disable generic-host file watching before the configuration providers
+        // are constructed; shared-base freshness has its own explicit checks.
+        var builder = Host.CreateApplicationBuilder(["--hostBuilder:reloadConfigOnChange=false"]);
         builder.Logging.ClearProviders();
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddSingleton(server);

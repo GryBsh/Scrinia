@@ -21,6 +21,7 @@ internal static class Program
             "tracking" => TrackingCommands.RunAsync(args[1..]),
             "publication-transport" => PublicationTransport.RunAsync(args[1..]),
             "shared-carrier" => SharedCarrierCommands.RunAsync(args[1..]),
+            "stdio-host-configuration" => HostConfigurationCommands.RunAsync(args[1..]),
             "pipe-holder-parent" => StartPipeHolderAsync(args[1..]),
             "pipe-holder-child" => HoldPipesAsync(args[1..]),
             _ => Task.FromResult(1)

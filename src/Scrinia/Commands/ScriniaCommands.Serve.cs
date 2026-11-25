@@ -52,7 +52,9 @@ public partial class ScriniaCommands
         // It is tracked on MaintenanceSchedulerHost so shutdown stays ordered.
         MaintenanceSchedulerHost.StartMaintenanceScheduler(WorkspaceSetup.Root);
 
-        var builder = Host.CreateApplicationBuilder();
+        // Load host configuration once. Its default recursive reload watcher can
+        // otherwise open unrelated files anywhere beneath the process directory.
+        var builder = Host.CreateApplicationBuilder(["--hostBuilder:reloadConfigOnChange=false"]);
 
         // MCP servers communicate via stdio; keep the log channel quiet so protocol
         // messages on stdout/stderr are not corrupted by host framework log output.

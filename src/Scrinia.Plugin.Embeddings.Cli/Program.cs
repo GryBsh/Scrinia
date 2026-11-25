@@ -73,7 +73,8 @@ var vectorStore = new VectorStore(embeddingsDir, ChunkedSignature.ForProvider(pr
 Console.Error.WriteLine($"[scrinia:info] Embeddings plugin started (provider={provider.GetType().Name})");
 
 // -- MCP server --
-var builder = Host.CreateApplicationBuilder();
+// Load startup settings without a recursive configuration watcher over the CWD.
+var builder = Host.CreateApplicationBuilder(["--hostBuilder:reloadConfigOnChange=false"]);
 builder.Logging.ClearProviders();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 

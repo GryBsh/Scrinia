@@ -59,5 +59,17 @@
     <ItemGroup>
       <AssemblyMetadata Include="EmbeddingsCliPath" Value="@(_EmbeddingsCliTargetPath)" />
     </ItemGroup>
+    <MSBuild Projects="$(MSBuildThisFileDirectory)..\Scrinia.TestProcess\Scrinia.TestProcess.csproj"
+             Targets="GetTargetPath"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier)">
+      <Output TaskParameter="TargetOutputs" ItemName="_HostConfigurationTestProcessPath" />
+    </MSBuild>
+    <Error Condition="'@(_HostConfigurationTestProcessPath->Count())' != '1'"
+           Text="Exactly one test-process TargetPath must be supplied by this build." />
+    <Error Condition="!Exists('%(_HostConfigurationTestProcessPath.Identity)')"
+           Text="The test-process TargetPath does not exist: %(_HostConfigurationTestProcessPath.Identity)" />
+    <ItemGroup>
+      <AssemblyMetadata Include="TestProcessPath" Value="@(_HostConfigurationTestProcessPath)" />
+    </ItemGroup>
   </Target>
 </Project>
