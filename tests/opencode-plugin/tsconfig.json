@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["bun"],
+    "paths": {
+      "@opencode/plugin": ["./node_modules/@opencode/plugin/dist/promise/index.d.ts"]
+    }
+  },
+  "include": ["../../src/Scrinia.Mcp/plugins/opencode/scrinia-v2.ts", "plugin.test.ts"]
+}

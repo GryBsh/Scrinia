@@ -422,7 +422,7 @@ scri setup [--workspace-root <path>] [--no-ollama] \
 |--------|---------|-------------|
 | `--no-ollama` | `false` | Skip the Ollama probe + prompt entirely. |
 | `--embeddings-source` | Adjacent manifest, if present | Directory containing `embeddings-bundle.json` and its runtime payload. Cannot be combined with hook management. |
-| `--hooks` | `false` | Install SessionStart + UserPromptSubmit hooks into detected agent CLIs (Claude Code, Codex, GitHub Copilot). Skips the model-download flow. |
+| `--hooks` | `false` | Install hooks and guidance for detected agent CLIs (Claude Code, Codex, GitHub Copilot), plus a version-aware OpenCode plugin. Skips the model-download flow. |
 | `--uninstall-hooks` | `false` | Remove scrinia-managed hooks from agent CLIs. User-authored hooks are preserved. |
 | `--project` | `false` | With `--hooks` / `--uninstall-hooks`, target workspace-local config files (`.claude/`, `.codex/`, `.github/hooks/`) instead of user-global (`~/.claude/` etc.). |
 
@@ -455,8 +455,8 @@ require network access. Optional HTTP providers use their configured endpoint.
 
 #### Hook installer (`--hooks`)
 
-Wires scrinia into the user's existing agent CLI sessions. Two hooks are
-installed:
+Wires scrinia into the user's existing agent CLI sessions. Clients with hook configuration get
+two hooks:
 
 - **SessionStart** → `scri restore` — primes context (profile, patterns, today's session log) when the agent starts a session.
 - **UserPromptSubmit** → `scri hint` — emits a one-line "relevant memories exist" marker before the agent processes each user prompt.
@@ -475,6 +475,13 @@ Per-CLI write locations:
 | GitHub Copilot (Feb 2026 GA) | `~/.copilot/hooks/scrinia.json` | `<workspace>/.github/hooks/scrinia.json` |
 
 User-authored hooks in the same config files are preserved — scrinia marks its blocks with a `_scriniaManaged` sentinel and only touches those. Re-running `--hooks` is idempotent. `--uninstall-hooks` removes only marked blocks.
+
+OpenCode uses a separate workspace plugin at `.opencode/plugin/scrinia.ts`, with V1 or V2 code
+selected by a bounded `opencode --version` probe. Its `AGENTS.md` guidance and
+`.opencode/skills/scrinia-memory/SKILL.md` also live in the workspace, regardless of `--project`.
+The V2 plugin adds restore and hint output to outgoing model context without changing saved
+user messages. Rerun setup after upgrading OpenCode. MCP registration is separate; see the
+[OpenCode integration guide](opencode.md).
 
 ### scri hint
 
@@ -866,6 +873,11 @@ scri config Scrinia:Embeddings:Provider none
 ```
 
 ## MCP Client Configuration
+
+### OpenCode
+
+See the [OpenCode integration guide](opencode.md) for native V2 `mcp.servers` configuration,
+workspace selection, and the version-aware context plugin installed by `scri setup --hooks`.
 
 ### Claude Code
 

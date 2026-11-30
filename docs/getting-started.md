@@ -151,6 +151,9 @@ scri search "authentication"
 
 ### 4. Connect an MCP Client
 
+For OpenCode V2, follow the [OpenCode integration guide](opencode.md), which covers its
+`mcp.servers` configuration and the optional context plugin installed by `scri setup --hooks`.
+
 Add to your MCP client configuration (e.g., `.mcp.json` for Claude Code):
 
 ```json

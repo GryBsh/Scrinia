@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Text.Encodings.Web;
+using System.Text.RegularExpressions;
 using Scrinia.Core.Process;
 using Scrinia.Mcp;
 
@@ -5,28 +8,31 @@ namespace Scrinia.Commands.Hooks;
 
 /// <summary>
 /// Generates the OpenCode plugin (<c>.opencode/plugin/scrinia.ts</c>) that delivers the per-turn
-/// memory hint. OpenCode has no shell-hook channel, so this is its only path to the hint — but it
-/// natively reads AGENTS.md (the baseline) and speaks MCP, so the plugin stays thin: it shells out
-/// to <c>scri hint --client opencode</c> via the prompt-aware <c>experimental.chat.messages.transform</c>
-/// hook and injects the bare payload. It does <b>not</b> reimplement restore (AGENTS.md covers the baseline).
+/// memory hint. A bounded version probe selects the v1 transform plugin or the v2 context plugin.
+/// OpenCode natively reads AGENTS.md and speaks MCP; the plugin delegates memory operations to scri.
 ///
-/// <para>The plugin body lives in the embedded <c>plugins/opencode/scrinia.ts</c> template so it can be
-/// edited as real TypeScript, independently of this installer. The template carries a
+/// <para>The plugin bodies live in embedded TypeScript templates so they can be edited independently
+/// of this installer. Each template carries a
 /// <c>$$__SCRI__$$</c> placeholder that install replaces with the absolute <c>scri</c> path (the plugin
 /// runs in a child process whose PATH may not contain scrinia).</para>
 ///
-/// <para>The plugin is a scrinia-owned whole file (overwrite on install, delete on uninstall). The
-/// hook body is wrapped in <c>try/catch</c> and the API is experimental — a future OpenCode change
-/// degrades to "no hint", never a crashed session.</para>
+/// <para>Only a marked scrinia-owned file may be replaced or removed. Unknown CLI versions leave
+/// existing files untouched; full generated-content comparison detects stale plugin APIs.</para>
 /// </summary>
 public sealed class OpenCodePluginWriter : IAgentArtifactInstaller
 {
     private const string MarkerLine = "// scrinia-managed: per-turn memory hint plugin";
     private const string EmbeddedPluginPath = "plugins/opencode/scrinia.ts";
+    private const string EmbeddedV2PluginPath = "plugins/opencode/scrinia-v2.ts";
     private const string ScriPlaceholder = "$$__SCRI__$$";
     private readonly IProcessRunner _runner;
+    private readonly Lazy<string?> _templatePath;
 
-    public OpenCodePluginWriter(IProcessRunner? runner = null) => _runner = runner ?? new ProcessRunner();
+    public OpenCodePluginWriter(IProcessRunner? runner = null)
+    {
+        _runner = runner ?? new ProcessRunner();
+        _templatePath = new Lazy<string?>(ProbeTemplatePath);
+    }
 
     public string Name => "OpenCode plugin";
 
@@ -37,8 +43,13 @@ public sealed class OpenCodePluginWriter : IAgentArtifactInstaller
         string path = PluginPath(workspaceRoot);
         try
         {
+            if (File.Exists(path) && !File.ReadAllText(path).Contains(MarkerLine, StringComparison.Ordinal))
+                return false;
+            string? plugin = BuildPlugin();
+            if (plugin is null)
+                return false;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, BuildPlugin());
+            File.WriteAllText(path, plugin);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -71,8 +82,8 @@ public sealed class OpenCodePluginWriter : IAgentArtifactInstaller
 
         string content = File.ReadAllText(path);
         if (!content.Contains(MarkerLine, StringComparison.Ordinal)) return HookStatus.NotInstalled;
-        // Drift if the baked scri path no longer matches the current executable.
-        return content.Contains(ScriPathEscaped(), StringComparison.Ordinal)
+        // A matching executable path does not prove the installed plugin API or body is current.
+        return string.Equals(content, BuildPlugin(), StringComparison.Ordinal)
             ? HookStatus.Installed : HookStatus.Drift;
     }
 
@@ -80,27 +91,60 @@ public sealed class OpenCodePluginWriter : IAgentArtifactInstaller
         Path.Combine(workspaceRoot, ".opencode", "plugin", "scrinia.ts");
 
     /// <summary>
-    /// The <c>scri</c> path escaped for embedding inside the template's double-quoted JS string
-    /// literal. The plugin calls the exe directly (no shell), so we want the unquoted forward-slash
-    /// path that <see cref="AgentHookSetup.ResolveScriExecutablePath"/> produces, with backslashes and
-    /// quotes escaped for safe literal embedding (hand-rolled to stay trim-safe — no reflection-based
-    /// JSON). The surrounding quotes live in the template, not here.
+    /// The raw executable path encoded for the template's JavaScript string literal. Do not trim
+    /// quotes from a real filename or embed shell quoting: both plugin APIs pass an executable path.
     /// </summary>
-    private static string ScriPathEscaped() =>
-        AgentHookSetup.ResolveScriExecutablePath().Trim('"')
-            .Replace("\\", "\\\\")
-            .Replace("\"", "\\\"");
+    private static string ScriPathEscaped()
+    {
+        string path = Environment.ProcessPath ?? "scri";
+        if (OperatingSystem.IsWindows())
+            path = path.Replace('\\', '/');
+        return EscapeJavaScriptString(path);
+    }
+
+    internal static string EscapeJavaScriptString(string value) => JavaScriptEncoder.Default.Encode(value);
+
+    private string? ProbeTemplatePath()
+    {
+        try
+        {
+            string? executable = _runner.ResolveExecutable("opencode");
+            if (executable is null)
+                return null;
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            ProcessResult result = _runner.RunAsync(executable, ["--version"], null, timeout.Token)
+                .WaitAsync(timeout.Token).GetAwaiter().GetResult();
+            if (result.ExitCode != 0 || result.TimedOut || result.Stdout.Length > 256)
+                return null;
+
+            Match version = Regex.Match(result.Stdout.Trim(),
+                @"\A(?:opencode[ \t]+)?v?(?<major>[12])\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?\z",
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            return version.Success
+                ? version.Groups["major"].Value == "2" ? EmbeddedV2PluginPath : EmbeddedPluginPath
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
+            or InvalidOperationException or OperationCanceledException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Loads the embedded plugin template and substitutes the <c>$$__SCRI__$$</c> placeholder with the
     /// resolved executable path. The template (<c>plugins/opencode/scrinia.ts</c>) carries the marker
     /// line and all hint logic so it can be edited as real TypeScript, independent of this installer.
     /// </summary>
-    private static string BuildPlugin()
+    private string? BuildPlugin()
     {
-        string template = EmbeddedPrompts.Load(EmbeddedPluginPath)
+        string? templatePath = _templatePath.Value;
+        if (templatePath is null)
+            return null;
+        string template = EmbeddedPrompts.Load(templatePath)
             ?? throw new InvalidOperationException(
-                $"Embedded plugin '{EmbeddedPluginPath}' not found — check Scrinia.Mcp resource globs.");
+                $"Embedded plugin '{templatePath}' not found — check Scrinia.Mcp resource globs.");
         return template.Replace(ScriPlaceholder, ScriPathEscaped(), StringComparison.Ordinal);
     }
 }

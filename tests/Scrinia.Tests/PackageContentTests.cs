@@ -77,6 +77,7 @@ public sealed class PackageContentTests
     {
         string[] expectedResources =
         [
+            "Scrinia.Mcp.plugins.opencode.scrinia-v2.ts",
             "Scrinia.Mcp.plugins.opencode.scrinia.ts",
             "Scrinia.Mcp.prompts.guide.md",
             "Scrinia.Mcp.prompts.scrinia-memory-skill.md",
