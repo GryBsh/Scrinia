@@ -280,11 +280,15 @@ try {
     }
     $workflow = Read-RepoText '.github/workflows/checks.yml'
     $runs = @([regex]::Matches($workflow, '(?m)^\s+(?:- )?run: (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
-    $expectedRuns = @('dotnet build Scrinia.sln -c Release',
+    $expectedRuns = @('bun install --ignore-scripts --frozen-lockfile',
+        'bun run typecheck',
+        'bun test plugin.test.ts',
+        'dotnet build Scrinia.sln -c Release',
         './scripts/release/Check-ReleaseContracts.ps1 -Root . -Configuration Release',
         'dotnet test Scrinia.sln -c Release --no-build',
         'dotnet build Scrinia.sln -c Release -warnaserror:CS1591')
     if ($runs.Count -ne $expectedRuns.Count -or @(Compare-Object $expectedRuns $runs -CaseSensitive).Count -ne 0 -or
+        $workflow -notmatch '(?m)^  opencode-plugin:$' -or
         $workflow -notmatch '(?m)^  xml-doc-build:$' -or $workflow -match '(?m)^  xml-doc-coverage:$') {
         throw 'checks.yml command/job targets differ from the current solution/default-suite contract'
     }
