@@ -116,7 +116,7 @@ public sealed class ReservedAppendIntegrityTests
             response.ErrorCode.Should().Be(expectedError);
             LegacyPersonaFixture.Snapshot(root.Path).Should().BeEquivalentTo(before);
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Theory]
@@ -161,7 +161,7 @@ public sealed class ReservedAppendIntegrityTests
                 .Where(e => e.Failure == BundleImportFailure.RecoveryRequired);
             LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Theory]
@@ -267,7 +267,7 @@ public sealed class ReservedAppendIntegrityTests
                 .Should().ContainSingle().Which.Should().Be(original);
             File.ReadAllBytes(legacyPath).Should().Equal(legacyBytes);
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Theory]
@@ -347,7 +347,7 @@ public sealed class ReservedAppendIntegrityTests
             Directory.GetFiles(versions, "*.meta.json").Select(File.ReadAllText)
                 .Should().ContainSingle().Which.Should().Be(oldMeta);
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Theory]
@@ -398,7 +398,7 @@ public sealed class ReservedAppendIntegrityTests
             File.ReadAllBytes(legacy).Should().Equal(legacyBytes);
             Directory.GetFiles(versions).Should().BeEmpty();
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
 
@@ -462,7 +462,7 @@ public sealed class ReservedAppendIntegrityTests
             archives.Should().HaveCount(committed ? 2 : 0);
             foreach (string archive in archives) File.ReadAllBytes(archive).Should().BeEmpty();
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Theory]
@@ -687,7 +687,7 @@ public sealed class ReservedAppendIntegrityTests
         var tools = new ScriniaMcpTools();
         string address = $"/{kind}/warning";
         await tools.MemoryRemember(address, ["original"], description: "original");
-        B0FaultSeam.FailOnceAt(B0FaultSeam.FaultPhase.FileEntityEvidenceCleanup, FileEntityFaultPoint.EvidenceCleanup.ToString());
+        PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.FaultPhase.FileEntityEvidenceCleanup, FileEntityFaultPoint.EvidenceCleanup.ToString());
         try
         {
             McpResponse response = await ScriniaMcpTools.AppendSkillAsync("warning", ["suffix"], CancellationToken.None);
@@ -698,7 +698,7 @@ public sealed class ReservedAppendIntegrityTests
             response.Info.Should().ContainSingle().Which.Should().Contain("cleanup");
             response.JournalPath.Should().NotBeNullOrEmpty();
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Theory]
@@ -706,7 +706,7 @@ public sealed class ReservedAppendIntegrityTests
     public async Task FirstReservedPublicationRetainsCleanupWarningAndRecoveryIdentity(string kind)
     {
         using var scope = new TestHelpers.StoreScope();
-        B0FaultSeam.FailOnceAt(B0FaultSeam.FaultPhase.FileEntityEvidenceCleanup, FileEntityFaultPoint.EvidenceCleanup.ToString());
+        PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.FaultPhase.FileEntityEvidenceCleanup, FileEntityFaultPoint.EvidenceCleanup.ToString());
         try
         {
             McpResponse response = await ScriniaMcpTools.AppendSkillAsync("qa", ["suffix"], CancellationToken.None);
@@ -717,7 +717,7 @@ public sealed class ReservedAppendIntegrityTests
             response.Info.Should().ContainSingle().Which.Should().Contain("cleanup");
             response.JournalPath.Should().NotBeNullOrEmpty();
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Theory]

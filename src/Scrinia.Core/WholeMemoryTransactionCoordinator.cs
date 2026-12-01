@@ -69,7 +69,7 @@ internal sealed class WholeMemoryTransactionCoordinator : IWholeMemoryTransactio
             string detail = $"Whole-memory archive cleanup did not complete: {string.Join("; ", pruneFailures)}";
             try
             {
-                FileMemoryStore.InjectWholeFault(WholeMemoryFaultPoint.CleanupStateWrite, journalPath);
+                PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.CleanupStateWrite, journalPath);
                 PersistState(transaction, AppendJournalState.CleanupPending, journalPath, committedHash, detail);
             }
             catch (Exception stateFailure)
@@ -94,7 +94,7 @@ internal sealed class WholeMemoryTransactionCoordinator : IWholeMemoryTransactio
         {
             try
             {
-                FileMemoryStore.InjectWholeFault(WholeMemoryFaultPoint.CleanupStateWrite, journalPath);
+                PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.CleanupStateWrite, journalPath);
                 PersistState(transaction, AppendJournalState.CleanupPending, journalPath, committedHash);
             }
             catch (Exception stateFailure)
@@ -120,7 +120,7 @@ internal sealed class WholeMemoryTransactionCoordinator : IWholeMemoryTransactio
 
     private void PersistEvidence(WholeMemoryTransaction transaction, string journalPath)
     {
-        FileMemoryStore.InjectWholeFault(WholeMemoryFaultPoint.EvidenceWrite, journalPath);
+        PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.EvidenceWrite, journalPath);
         Directory.CreateDirectory(Path.GetDirectoryName(journalPath)!);
         DurableFile.AtomicWriteAllBytes(journalPath, SerializeJournal(transaction, AppendJournalState.Prepared));
     }
@@ -129,13 +129,13 @@ internal sealed class WholeMemoryTransactionCoordinator : IWholeMemoryTransactio
         string? committedHash = null, string? detail = null)
     {
         if (state != AppendJournalState.CleanupPending)
-            FileMemoryStore.InjectWholeFault(WholeMemoryFaultPoint.EvidenceWrite, journalPath);
+            PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.EvidenceWrite, journalPath);
         DurableFile.AtomicWriteAllBytes(journalPath, SerializeJournal(transaction, state, committedHash, detail));
     }
 
     private void DeleteEvidence(WholeMemoryTransaction transaction, string journalPath)
     {
-        FileMemoryStore.InjectWholeFault(WholeMemoryFaultPoint.EvidenceCleanup, journalPath);
+        PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.EvidenceCleanup, journalPath);
         File.Delete(journalPath);
     }
 
@@ -143,7 +143,7 @@ internal sealed class WholeMemoryTransactionCoordinator : IWholeMemoryTransactio
     {
         try
         {
-            FileMemoryStore.InjectWholeFault(WholeMemoryFaultPoint.RollbackWrite, journalPath);
+            PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.RollbackWrite, journalPath);
             Restore(transaction.OldArtifact);
             Restore(transaction.OldSidecar);
             DeleteIfCreated(transaction.Archive.ArtifactPath);

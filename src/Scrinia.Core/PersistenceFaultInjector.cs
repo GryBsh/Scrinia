@@ -2,24 +2,14 @@ using System.Collections.Immutable;
 
 namespace Scrinia.Core;
 
-/// <summary>One unified test-only fault-injection seam over the twelve existing seams.
-/// Production code never registers a fault and never sets <see cref="Inject"/>; the seam is a
-/// no-op unless a test schedules a fault at a <see cref="FaultPhase"/>.</summary>
+/// <summary>Dispatches test faults at persistence boundaries. Scheduled faults take precedence
+/// over append and whole-memory callbacks.</summary>
 /// <remarks>
-/// The scheduled state and the exception factory are <c>AsyncLocal</c>-scoped (rather than a plain
-/// process-wide static) so that the unification preserves the per-flow isolation the twelve original
-/// seams already provided. Each original seam tracked its faults differently: the durable-write,
-/// append, whole-memory, restore-journal, and multi-memory seams used context-local
-/// <see cref="AsyncLocal{T}"/> closures, so a once-fault consumed in a forked continuation is not
-/// visible back in the scheduling flow; the file-entity coordinator used an instance-scoped queue,
-/// so its once-fault is consumed wherever the coordinator runs. To preserve both behaviours the
-/// seam keeps two independent schedulers. The <c>mutable</c> scheduler (shared <see cref="HashSet{T}"/>
-/// reference across the parent/child boundary) mirrors the instance-scoped coordinator queue; the
-/// <c>immutable</c> scheduler (copy-on-write <see cref="ImmutableHashSet{T}"/>) mirrors the context-local
-/// closures, so sibling (parallel) flows keep their own copies and never step on each other's
-/// <see cref="ClearFaults"/>.
+/// File-entity schedules use a mutable set so a child flow consumes a once-only fault for its
+/// parent as well. Other phases use immutable sets so consumption affects only the current flow.
+/// Clearing a schedule assigns fresh sets in the current execution context.
 /// </remarks>
-internal static class B0FaultSeam
+internal static class PersistenceFaultInjector
 {
     /// <summary>Instance-scoped-style scheduler (file-entity coordinator seam). Mutable set is shared
     /// across parent/child flow boundaries so consumption is visible to a later coordinator in the same
@@ -40,6 +30,43 @@ internal static class B0FaultSeam
     {
         get => _inject.Value;
         set => _inject.Value = value;
+    }
+
+    private static readonly AsyncLocal<Func<AppendFaultPoint, string, string, Exception?>?> AppendFaultInjectorContext = new();
+    private static readonly AsyncLocal<Func<WholeMemoryFaultPoint, string, Exception?>?> WholeMemoryFaultInjectorContext = new();
+
+    internal static Func<AppendFaultPoint, string, string, Exception?>? AppendFaultInjector
+    {
+        get => AppendFaultInjectorContext.Value;
+        set => AppendFaultInjectorContext.Value = value;
+    }
+
+    internal static Func<WholeMemoryFaultPoint, string, Exception?>? WholeMemoryFaultInjector
+    {
+        get => WholeMemoryFaultInjectorContext.Value;
+        set => WholeMemoryFaultInjectorContext.Value = value;
+    }
+
+    internal static Exception? InjectAppendFault(AppendFaultPoint point, string operationId, string path) =>
+        ThrowIfInjectedOrNull(MapAppendFaultPoint(point), point.ToString())
+        ?? AppendFaultInjector?.Invoke(point, operationId, path);
+
+    internal static Exception? GetWholeFault(WholeMemoryFaultPoint point, string path) =>
+        ThrowIfInjectedOrNull(MapWholeMemoryFaultPoint(point), point.ToString())
+        ?? WholeMemoryFaultInjector?.Invoke(point, path);
+
+    internal static void InjectWholeFault(WholeMemoryFaultPoint point, string path)
+    {
+        Exception? failure = GetWholeFault(point, path);
+        if (failure is not null)
+            throw failure;
+    }
+
+    internal static void ClearStoreFaults()
+    {
+        ClearFaults();
+        AppendFaultInjector = null;
+        WholeMemoryFaultInjector = null;
     }
 
     /// <summary>File-entity coordinator phases are instance-scoped; everything else is context-local.</summary>

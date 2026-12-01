@@ -94,7 +94,7 @@ public sealed class BundleEntitySnapshotTests
         coordinator.FailOnceAt(FileEntityFaultPoint.RollbackWrite);
         FileEntityMutationResult failed;
         try { failed = await coordinator.ExecuteAsync(Mutation(kind, paths)); }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
         failed.Outcome.Should().Be(WholeMemoryOutcome.RecoveryRequired);
         string evidencePath = failed.Recovery!.EvidencePath;
         byte[] evidence = File.ReadAllBytes(evidencePath);

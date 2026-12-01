@@ -1165,7 +1165,7 @@ public sealed partial class ScriniaMcpTools
         {
             try
             {
-                Exception? beforeEventFailure = FileMemoryStore.InjectAppendFault(
+                Exception? beforeEventFailure = PersistenceFaultInjector.InjectAppendFault(
                     AppendFaultPoint.BeforeEvent, appendOperationId, name.ToString());
                 if (beforeEventFailure is not null)
                     throw beforeEventFailure;
@@ -1329,7 +1329,7 @@ public sealed partial class ScriniaMcpTools
                     Content = content
                 }, cancellationToken);
 
-            Exception? afterEventFailure = FileMemoryStore.InjectAppendFault(
+            Exception? afterEventFailure = PersistenceFaultInjector.InjectAppendFault(
                 AppendFaultPoint.AfterEvent, appendResult.OperationId, qualifiedName);
             if (afterEventFailure is not null)
                 throw afterEventFailure;

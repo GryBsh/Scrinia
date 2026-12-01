@@ -78,7 +78,7 @@ public sealed class BundleExportDisciplineTests
         // The atomic DurableFile publish is the only durable write a successful export performs
         // onto the target path; failing it at BeforeWrite proves the publish never commits and the
         // export cleanup leaves no bundle.
-        B0FaultSeam.FailPersistentlyAt(B0FaultSeam.FaultPhase.BeforeWrite, target);
+        PersistenceFaultInjector.FailPersistentlyAt(PersistenceFaultInjector.FaultPhase.BeforeWrite, target);
         try
         {
             Assert.Throws<DurableWriteException>(() =>
@@ -86,7 +86,7 @@ public sealed class BundleExportDisciplineTests
         }
         finally
         {
-            B0FaultSeam.ClearFaults();
+            PersistenceFaultInjector.ClearFaults();
         }
 
         Assert.False(File.Exists(target), "a failed publish must not leave a half-created bundle");
@@ -100,13 +100,13 @@ public sealed class BundleExportDisciplineTests
         string target = Path.Combine(scope.WorkspaceDir, "backup.scrinia-bundle");
         byte[] previous = "existing backup"u8.ToArray();
         File.WriteAllBytes(target, previous);
-        B0FaultSeam.FailPersistentlyAt(B0FaultSeam.FaultPhase.BeforeMove, target);
+        PersistenceFaultInjector.FailPersistentlyAt(PersistenceFaultInjector.FaultPhase.BeforeMove, target);
         try
         {
             Assert.Throws<DurableWriteException>(() =>
                 BundleFormatService.ExportTopicsToZip(target, TestHelpers.Store, ["api"]));
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
         Assert.Equal(previous, File.ReadAllBytes(target));
     }
 

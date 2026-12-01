@@ -95,7 +95,7 @@ internal static class SidecarEnvelopeFixture
 
     public static async Task<McpResponse> RenderAsync(string outcomeTag)
     {
-        B0FaultSeam.ClearFaults();
+        PersistenceFaultInjector.ClearFaults();
         switch (outcomeTag)
         {
             case "created":
@@ -124,7 +124,7 @@ internal static class SidecarEnvelopeFixture
         await ScriniaMcpTools.SkillCreate("sidecarwarning", SkillScaffold);
         // Post-commit recovery-evidence cleanup fails: the commit still lands, but the facade renders
         // it as success_with_warning. The tag must match the coordinator's point.ToString() seam.
-        B0FaultSeam.FailOnceAt(B0FaultSeam.FaultPhase.FileEntityEvidenceCleanup, "EvidenceCleanup");
+        PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.FaultPhase.FileEntityEvidenceCleanup, "EvidenceCleanup");
         return await ScriniaMcpTools.SkillCreate("sidecarwarning", SkillScaffold);
     }
 
@@ -132,8 +132,8 @@ internal static class SidecarEnvelopeFixture
     {
         using var scope = new TestHelpers.StoreScope();
         var tools = new ScriniaMcpTools();
-        B0FaultSeam.FailOnceAt(B0FaultSeam.FaultPhase.FileEntityVerificationRead, "VerificationRead");
-        B0FaultSeam.FailOnceAt(B0FaultSeam.FaultPhase.FileEntityRollbackWrite, "RollbackWrite");
+        PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.FaultPhase.FileEntityVerificationRead, "VerificationRead");
+        PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.FaultPhase.FileEntityRollbackWrite, "RollbackWrite");
         return await ScriniaMcpTools.SkillCreate("sidecarrecovery", SkillScaffold);
     }
 }

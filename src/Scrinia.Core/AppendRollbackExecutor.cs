@@ -1,12 +1,9 @@
 namespace Scrinia.Core;
 
 /// <summary>
-/// Owns the append rollback decision trees moved off <see cref="FileMemoryStore"/> in P27. Holds no
-/// <see cref="FileMemoryStore"/> instance — only the injected append-fault hook the store exposes.
-/// Every other dependency is a frozen seam owner (<see cref="AppendRecoveryVerifier"/>) or a frozen
-/// durable-write leaf (<see cref="DurableFile"/>) whose append-fault seam routes through the store's
-/// static <c>InjectAppendFault</c>. No durable journal-state transition, so the owner stays free of
-/// the recovery conductors that remain resident in the store.
+/// Restores live members and reconciles archive members during append rollback. It verifies
+/// member bytes through <see cref="AppendRecoveryVerifier"/> and restores files through
+/// <see cref="DurableFile"/>. Both rollback and durable writes use <see cref="PersistenceFaultInjector"/>.
 /// </summary>
 internal sealed class AppendRollbackExecutor
 {

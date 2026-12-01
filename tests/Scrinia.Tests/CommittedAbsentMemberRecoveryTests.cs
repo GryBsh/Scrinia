@@ -218,7 +218,7 @@ public sealed class CommittedAbsentMemberRecoveryTests
         finally
         {
             RecoveryAbsenceVerifier.InspectionFailureInjector.Value = null;
-            B0FaultSeam.ClearFaults();
+            PersistenceFaultInjector.ClearFaults();
         }
     }
 }

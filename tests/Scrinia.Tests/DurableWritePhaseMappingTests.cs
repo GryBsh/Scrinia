@@ -10,14 +10,14 @@ public sealed class DurableWritePhaseMappingTests
     [MemberData(nameof(AllPhasePairs))]
     public void MapDurableWritePhase_RoundTripsEveryPhase(
         object phase, object expected) =>
-        B0FaultSeam.MapDurableWritePhase((DurableWritePhase)phase)
-            .Should().Be((B0FaultSeam.FaultPhase)expected);
+        PersistenceFaultInjector.MapDurableWritePhase((DurableWritePhase)phase)
+            .Should().Be((PersistenceFaultInjector.FaultPhase)expected);
 
     public static IEnumerable<object[]> AllPhasePairs() =>
     [
-        new object[] { DurableWritePhase.BeforeWrite, B0FaultSeam.FaultPhase.BeforeWrite },
-        new object[] { DurableWritePhase.BeforeFlush, B0FaultSeam.FaultPhase.BeforeFlush },
-        new object[] { DurableWritePhase.BeforeMove, B0FaultSeam.FaultPhase.BeforeMove },
-        new object[] { DurableWritePhase.BeforeDirSync, B0FaultSeam.FaultPhase.BeforeDirSync },
+        new object[] { DurableWritePhase.BeforeWrite, PersistenceFaultInjector.FaultPhase.BeforeWrite },
+        new object[] { DurableWritePhase.BeforeFlush, PersistenceFaultInjector.FaultPhase.BeforeFlush },
+        new object[] { DurableWritePhase.BeforeMove, PersistenceFaultInjector.FaultPhase.BeforeMove },
+        new object[] { DurableWritePhase.BeforeDirSync, PersistenceFaultInjector.FaultPhase.BeforeDirSync },
     ];
 }

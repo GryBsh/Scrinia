@@ -51,19 +51,16 @@ internal enum RestoreJournalTransition
 /// </summary>
 public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddressResolver
 {
-    private static readonly AsyncLocal<Func<AppendFaultPoint, string, string, Exception?>?> AppendFaultInjectorContext = new();
-    private static readonly AsyncLocal<Func<WholeMemoryFaultPoint, string, Exception?>?> WholeMemoryFaultInjectorContext = new();
-
     internal static Func<AppendFaultPoint, string, string, Exception?>? AppendFaultInjector
     {
-        get => AppendFaultInjectorContext.Value;
-        set => AppendFaultInjectorContext.Value = value;
+        get => PersistenceFaultInjector.AppendFaultInjector;
+        set => PersistenceFaultInjector.AppendFaultInjector = value;
     }
 
     internal static Func<WholeMemoryFaultPoint, string, Exception?>? WholeMemoryFaultInjector
     {
-        get => WholeMemoryFaultInjectorContext.Value;
-        set => WholeMemoryFaultInjectorContext.Value = value;
+        get => PersistenceFaultInjector.WholeMemoryFaultInjector;
+        set => PersistenceFaultInjector.WholeMemoryFaultInjector = value;
     }
 
     internal static IReadOnlyList<AppendFaultPoint> PreCommitFaultPoints { get; } =
@@ -88,35 +85,21 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
     ];
 
     internal void FailOnceAt(AppendFaultPoint point) =>
-        B0FaultSeam.FailOnceAt(B0FaultSeam.MapAppendFaultPoint(point), point.ToString());
+        PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.MapAppendFaultPoint(point), point.ToString());
 
     internal void FailOnceAt(WholeMemoryFaultPoint point) =>
-        B0FaultSeam.FailOnceAt(B0FaultSeam.MapWholeMemoryFaultPoint(point), point.ToString());
+        PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.MapWholeMemoryFaultPoint(point), point.ToString());
 
     internal void FailPersistentlyAt(AppendFaultPoint point) =>
-        B0FaultSeam.FailPersistentlyAt(B0FaultSeam.MapAppendFaultPoint(point), point.ToString());
+        PersistenceFaultInjector.FailPersistentlyAt(PersistenceFaultInjector.MapAppendFaultPoint(point), point.ToString());
 
-    internal void ClearFaults()
-    {
-        B0FaultSeam.ClearFaults();
-        AppendFaultInjector = null;
-        WholeMemoryFaultInjector = null;
-    }
+    internal void ClearFaults() => PersistenceFaultInjector.ClearStoreFaults();
 
     internal static Exception? InjectAppendFault(AppendFaultPoint point, string operationId, string path) =>
-        B0FaultSeam.ThrowIfInjectedOrNull(B0FaultSeam.MapAppendFaultPoint(point), point.ToString())
-        ?? AppendFaultInjector?.Invoke(point, operationId, path);
+        PersistenceFaultInjector.InjectAppendFault(point, operationId, path);
 
-    internal static void InjectWholeFault(WholeMemoryFaultPoint point, string path)
-    {
-        Exception? failure = B0FaultSeam.ThrowIfInjectedOrNull(
-            B0FaultSeam.MapWholeMemoryFaultPoint(point), point.ToString());
-        if (failure is not null)
-            throw failure;
-        failure = WholeMemoryFaultInjector?.Invoke(point, path);
-        if (failure is not null)
-            throw failure;
-    }
+    internal static void InjectWholeFault(WholeMemoryFaultPoint point, string path) =>
+        PersistenceFaultInjector.InjectWholeFault(point, path);
 
     internal string WholeMemoryJournalPath(string scope) =>
         AppendJournalCodec.GetJournalPath(Path.Combine(GetStoreDirUnderLease(scope), "versions"));
@@ -325,19 +308,19 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
             scope => GetStoreDirUnderLease(scope),
             name => SanitizeName(name),
             (name, scope) => MetaPath(name, scope),
-            InjectAppendFault);
+            PersistenceFaultInjector.InjectAppendFault);
         _appendJournalWriter = new AppendJournalWriter(
             scope => GetStoreDirUnderLease(scope),
-            InjectAppendFault);
+            PersistenceFaultInjector.InjectAppendFault);
         _recoveryEnforcer = new AppendRecoveryEnforcer(_appendJournalWriter);
         _archiveReplayer = new AppendArchiveReplayer(
-            InjectAppendFault, _appendJournalWriter);
+            PersistenceFaultInjector.InjectAppendFault, _appendJournalWriter);
         _memberVerifier = new AppendMemberVerifier(
-            InjectAppendFault);
+            PersistenceFaultInjector.InjectAppendFault);
         _rollbackExecutor = new AppendRollbackExecutor(
-            InjectAppendFault);
+            PersistenceFaultInjector.InjectAppendFault);
         _recoveryConductor = new AppendRecoveryConductor(
-            InjectAppendFault, _archiveReplayer, _appendJournalWriter, _recoveryEnforcer, _archiveService, _rollbackExecutor);
+            PersistenceFaultInjector.InjectAppendFault, _archiveReplayer, _appendJournalWriter, _recoveryEnforcer, _archiveService, _rollbackExecutor);
         _writeValidationOptions = writeValidationOptions ?? new MemoryValidationOptions();
          _factMaterializer = new EntityFactMaterializer(
             items => items.Select(EntityFactDerivation.Derive).Where(memory => memory is not null).Select(memory => memory!).ToArray(),
@@ -2635,22 +2618,22 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
             if (archive.Required)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(archive.ArtifactArchivePath!)!);
-                InjectWholeFault(WholeMemoryFaultPoint.ArchiveArtifactWrite, archive.ArtifactArchivePath!);
+                PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.ArchiveArtifactWrite, archive.ArtifactArchivePath!);
                 DurableFile.AtomicWriteAllBytes(archive.ArtifactArchivePath!, oldArtifact.Bytes);
                 if (oldSidecar.Existed && archive.SidecarArchivePath is not null)
                 {
-                    InjectWholeFault(WholeMemoryFaultPoint.ArchiveSidecarWrite, archive.SidecarArchivePath);
+                    PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.ArchiveSidecarWrite, archive.SidecarArchivePath);
                     DurableFile.AtomicWriteAllBytes(archive.SidecarArchivePath, oldSidecar.Bytes);
                 }
             }
 
             ct.ThrowIfCancellationRequested();
-            InjectWholeFault(WholeMemoryFaultPoint.LiveArtifactWrite, transaction.NewArtifact.Path);
+            PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.LiveArtifactWrite, transaction.NewArtifact.Path);
             await WriteArtifactUnderLeaseAsync(lease, subject, scope, pre.Artifact, transaction.OperationId, ct)
                 .ConfigureAwait(false);
-            InjectWholeFault(WholeMemoryFaultPoint.LiveSidecarWrite, transaction.NewSidecar.Path);
+            PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.LiveSidecarWrite, transaction.NewSidecar.Path);
             UpsertUnderLease(lease, entry, scope, transaction.OperationId);
-            InjectWholeFault(WholeMemoryFaultPoint.VerificationRead, transaction.NewArtifact.Path);
+            PersistenceFaultInjector.InjectWholeFault(WholeMemoryFaultPoint.VerificationRead, transaction.NewArtifact.Path);
             // Publication verification is compensation-safe: once the live pair is visible,
             // cancellation must not turn a committed write into a rollback.
             VerifyWholeMember(transaction.NewArtifact, CancellationToken.None);
@@ -2682,10 +2665,7 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
     internal string[] PruneWholeArchives(IReadOnlyList<string> candidates, string operationId)
     {
         var failures = new List<string>();
-        Exception? injected = B0FaultSeam.ThrowIfInjectedOrNull(
-                B0FaultSeam.MapWholeMemoryFaultPoint(WholeMemoryFaultPoint.ArchiveCleanup),
-                WholeMemoryFaultPoint.ArchiveCleanup.ToString())
-            ?? WholeMemoryFaultInjector?.Invoke(WholeMemoryFaultPoint.ArchiveCleanup, operationId);
+        Exception? injected = PersistenceFaultInjector.GetWholeFault(WholeMemoryFaultPoint.ArchiveCleanup, operationId);
         if (injected is not null)
             return [$"archive cleanup: {injected.Message}"];
 
@@ -2723,7 +2703,7 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
     private async Task<RawMemberSnapshot> CaptureWholeMemberAsync(
         string path, WholeMemoryFaultPoint faultPoint, CancellationToken cancellationToken)
     {
-        InjectWholeFault(faultPoint, path);
+        PersistenceFaultInjector.InjectWholeFault(faultPoint, path);
         RecoveryVerificationResult verification = await RecoveryEvidenceVerifier.VerifySingleAsync(
             new RecoveryScopeBinding("workspace", _workspaceRoot), RecoveryEvidenceKind.AppendJournal,
             path, default, MaintenanceLimits.Hard, cancellationToken).ConfigureAwait(false);
@@ -3164,7 +3144,7 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
     private async Task<RawMemberSnapshot> CaptureRawMemberAsync(
         string path, AppendFaultPoint faultPoint, string operationId, CancellationToken ct)
     {
-        Exception? injected = InjectAppendFault(faultPoint, operationId, path);
+        Exception? injected = PersistenceFaultInjector.InjectAppendFault(faultPoint, operationId, path);
         if (injected is not null)
             throw injected;
 

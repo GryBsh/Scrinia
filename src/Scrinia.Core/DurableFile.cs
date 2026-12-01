@@ -50,7 +50,7 @@ internal static class DurableFile
     /// <summary>Raises an append-specific injected failure at a deterministic durable boundary.</summary>
     internal static void ThrowAppendFault(AppendFaultPoint point, string operationId, string path)
     {
-        Exception? failure = FileMemoryStore.InjectAppendFault(point, operationId, path);
+        Exception? failure = PersistenceFaultInjector.InjectAppendFault(point, operationId, path);
         if (failure is not null)
             throw failure;
     }
@@ -339,7 +339,7 @@ internal static class DurableFile
 
     private static void ThrowInjected(DurableWritePhase phase, string destination)
     {
-        Exception? failure = B0FaultSeam.ThrowIfInjectedOrNull(B0FaultSeam.MapDurableWritePhase(phase), destination);
+        Exception? failure = PersistenceFaultInjector.ThrowIfInjectedOrNull(PersistenceFaultInjector.MapDurableWritePhase(phase), destination);
         if (failure is not null)
             throw failure;
         failure = FailureInjector?.Invoke(phase, destination);

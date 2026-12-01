@@ -683,7 +683,7 @@ Thread-safe via `Interlocked` and `Volatile` operations (no locks).
 
 ### CircuitBreakerRegistry
 
-Static `ConcurrentDictionary<string, CircuitBreaker>` registry. Providers register their circuit breaker instances by name so the `/health/details` endpoint can report state without tight coupling.
+The supported legacy `EmbeddingProviderFactory.Create` construction path registers each remote provider’s circuit breaker under its `embedding:<provider>` name. Callers can inspect these process-wide registrations through `CircuitBreakerRegistry.TryGet` and `GetAll`.
 
 ### Configuration Records
 

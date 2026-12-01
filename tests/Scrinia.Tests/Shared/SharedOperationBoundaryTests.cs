@@ -243,7 +243,7 @@ public sealed class SharedOperationBoundaryTests
             (await fixture.Tools.Recall("team", "/note")).Should().Contain("/skill/one");
             File.ReadAllText(Path.Combine(fixture.BaseRoot, ".scrinia", "skills", "one.meta.json")).Should().NotContain("/note");
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Fact]

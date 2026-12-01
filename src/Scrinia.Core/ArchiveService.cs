@@ -85,10 +85,8 @@ internal sealed class ArchiveService
         }
     }
 
-    /// <summary>Prune the stale archive members a committed append planned for deletion. Shared
-    /// durable-write prune conductor moved off <see cref="FileMemoryStore"/> in P30; holds no store
-    /// instance — only the injected append-fault seam the store exposes as the static
-    /// <c>InjectAppendFault</c>.</summary>
+    /// <summary>Prune the stale archive members a committed append planned for deletion.
+    /// The supplied append-fault delegate covers cleanup and individual deletions.</summary>
     public ArchiveCleanupResult PruneCommittedArchives(AppendTransaction transaction, CancellationToken ct)
     {
         var failures = new List<string>();

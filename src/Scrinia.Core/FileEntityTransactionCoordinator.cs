@@ -13,7 +13,7 @@ internal sealed class FileEntityTransactionCoordinator : IFileEntityTransactionC
     }
 
     internal void FailOnceAt(FileEntityFaultPoint point) =>
-        B0FaultSeam.FailOnceAt(B0FaultSeam.MapFileEntityFaultPoint(point), point.ToString());
+        PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.MapFileEntityFaultPoint(point), point.ToString());
 
     public Task<FileEntityMutationResult> ExecuteAsync(
         FileEntityMutation mutation,
@@ -530,8 +530,8 @@ internal sealed class FileEntityTransactionCoordinator : IFileEntityTransactionC
 
     private void ThrowIfFault(FileEntityFaultPoint point)
     {
-        Exception? failure = B0FaultSeam.ThrowIfInjectedOrNull(
-            B0FaultSeam.MapFileEntityFaultPoint(point), point.ToString());
+        Exception? failure = PersistenceFaultInjector.ThrowIfInjectedOrNull(
+            PersistenceFaultInjector.MapFileEntityFaultPoint(point), point.ToString());
         if (failure is not null)
             throw failure;
     }

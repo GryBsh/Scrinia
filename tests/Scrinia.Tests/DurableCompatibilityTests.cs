@@ -88,14 +88,14 @@ public class DurableCompatibilityTests
     [Fact]
     public void FaultSeam_ReproducesEachExistingSeamFailureAtMappedPhase()
     {
-        B0FaultSeam.ClearFaults();
+        PersistenceFaultInjector.ClearFaults();
         try
         {
-            B0FaultSeam.Inject = (_phase, _tag) => new IOException("injected");
-            B0FaultSeam.FailOnceAt(B0FaultSeam.FaultPhase.AppendJournalWrite, "append-op");
+            PersistenceFaultInjector.Inject = (_phase, _tag) => new IOException("injected");
+            PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.FaultPhase.AppendJournalWrite, "append-op");
             Assert.Throws<IOException>(
-                () => B0FaultSeam.ThrowIfInjected(B0FaultSeam.FaultPhase.AppendJournalWrite, "append-op"));
+                () => PersistenceFaultInjector.ThrowIfInjected(PersistenceFaultInjector.FaultPhase.AppendJournalWrite, "append-op"));
         }
-        finally { B0FaultSeam.ClearFaults(); B0FaultSeam.Inject = null; }
+        finally { PersistenceFaultInjector.ClearFaults(); PersistenceFaultInjector.Inject = null; }
     }
 }

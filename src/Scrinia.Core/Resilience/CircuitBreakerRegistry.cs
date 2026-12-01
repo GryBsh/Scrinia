@@ -3,8 +3,9 @@ using System.Collections.Concurrent;
 namespace Scrinia.Core.Resilience;
 
 /// <summary>
-/// Global registry of named circuit breakers. Providers register their CB instances
-/// so health endpoints can report state without tight coupling.
+/// Process-wide registry of named circuit breakers used by the supported legacy
+/// <see cref="Scrinia.Core.Embeddings.EmbeddingProviderFactory"/> construction path.
+/// Callers can look up the breakers that factory creates for remote providers.
 /// </summary>
 public static class CircuitBreakerRegistry
 {

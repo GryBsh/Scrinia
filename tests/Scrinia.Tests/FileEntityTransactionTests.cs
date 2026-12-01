@@ -163,7 +163,7 @@ public sealed class FileEntityTransactionTests
             response.OperationId.Should().NotBeNullOrWhiteSpace();
             LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Fact]
@@ -199,7 +199,7 @@ public sealed class FileEntityTransactionTests
                 .Should().ContainSingle().Which.Should().Equal("{}"u8.ToArray());
             File.ReadAllText(otherArchive).Should().Be("another persona's history");
         }
-        finally { B0FaultSeam.ClearFaults(); }
+        finally { PersistenceFaultInjector.ClearFaults(); }
     }
 
     [Fact]
