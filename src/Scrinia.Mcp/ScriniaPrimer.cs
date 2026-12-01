@@ -23,7 +23,7 @@ public static class ScriniaPrimer
           preferences, or events; skip it for self-contained requests.
         - `remember(...)` for useful information that should survive the session — a decision,
           preference, event, correction, finding, or open task. Read relevant evidence before relying on it.
-        - Use `/skill/` for reusable prompts and ordinary paths such as `/findings/` or
+        - Use `/skill/` for reusable procedures and ordinary paths such as `/findings/` or
           `/sessions/` for memories. Configure assistant behavior in your harness. Use `/agent/`
           only to access legacy records.
         - Follow the configured tracking policy and the user's sharing intent for `.scrinia/`.
@@ -44,6 +44,7 @@ public static class ScriniaPrimer
         "This server provides Scrinia, persistent workspace-scoped memory. Call guide() at session " +
         "start for the full workflow. Search when prior context could affect the task; recall relevant evidence before relying on it. " +
         "Remember useful preferences, events, decisions, corrections, and open work. Follow the user's retention and sharing intent. " +
-        "Use ordinary memory paths and /skill/ for reusable prompts. Configure assistant behavior in your harness. " +
+        "Use ordinary paths such as /patterns/, /findings/, /learn/, /sessions/, and /checkpoint/. " +
+        "Use /temp/ for ephemeral memories and /skill/ for reusable procedures. Configure assistant behavior in your harness. " +
         "Use /agent/ only to access legacy records.";
 }
