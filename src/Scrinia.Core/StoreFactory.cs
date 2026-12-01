@@ -14,7 +14,12 @@ internal static class StoreFactory
         string storeRoot,
         RankerOptions rankerOptions,
         IMultiMemoryParticipantAdapterFactory? participantAdapterFactory = null)
-        => participantAdapterFactory is null
-            ? new FileMemoryStore(storeRoot, rankerOptions)
-            : new FileMemoryStore(storeRoot, rankerOptions, null, participantAdapterFactory);
+        => Create(storeRoot, rankerOptions, participantAdapterFactory, BackgroundWork.LegacyGroup);
+
+    internal static IMemoryStore Create(
+        string storeRoot,
+        RankerOptions rankerOptions,
+        IMultiMemoryParticipantAdapterFactory? participantAdapterFactory,
+        BackgroundWorkGroup backgroundWork)
+        => new FileMemoryStore(storeRoot, rankerOptions, null, participantAdapterFactory, backgroundWork);
 }

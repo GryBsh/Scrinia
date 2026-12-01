@@ -129,6 +129,7 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
 
     private const int MaxEphemeralEntries = 1000;
     private readonly string _workspaceRoot;
+    private readonly BackgroundWorkGroup _backgroundWork;
     private readonly WorkspaceAdmission _workspaceAdmission;
     private readonly WholeMemoryTransactionCoordinator _wholeMemoryTransactions;
     private readonly FileEntityTransactionCoordinator _fileEntityTransactions;
@@ -282,8 +283,17 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
     internal FileMemoryStore(string workspaceRoot, RankerOptions? rankerOptions,
         MemoryValidationOptions? writeValidationOptions,
         IMultiMemoryParticipantAdapterFactory? participantAdapterFactory)
+        : this(workspaceRoot, rankerOptions, writeValidationOptions, participantAdapterFactory, BackgroundWork.LegacyGroup)
+    {
+    }
+
+    internal FileMemoryStore(string workspaceRoot, RankerOptions? rankerOptions,
+        MemoryValidationOptions? writeValidationOptions,
+        IMultiMemoryParticipantAdapterFactory? participantAdapterFactory, BackgroundWorkGroup backgroundWork)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        ArgumentNullException.ThrowIfNull(backgroundWork);
+        _backgroundWork = backgroundWork;
         _workspaceRoot = Path.GetFullPath(workspaceRoot);
         _workspaceAdmission = new WorkspaceAdmission(_workspaceRoot,
             (lease, ct) =>
@@ -322,12 +332,11 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
         _recoveryConductor = new AppendRecoveryConductor(
             PersistenceFaultInjector.InjectAppendFault, _archiveReplayer, _appendJournalWriter, _recoveryEnforcer, _archiveService, _rollbackExecutor);
         _writeValidationOptions = writeValidationOptions ?? new MemoryValidationOptions();
-         _factMaterializer = new EntityFactMaterializer(
+        _factMaterializer = new EntityFactMaterializer(
             items => items.Select(EntityFactDerivation.Derive).Where(memory => memory is not null).Select(memory => memory!).ToArray(),
             ResolveFactSidecarPath,
             TryWriteAllText,
-             BackgroundWork.Register);
-
+            backgroundWork.Register);
     }
 
     internal static void EnsureGitIgnore(string workspaceRoot)
@@ -3499,7 +3508,7 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
         bool hadDirtyWork = _factMaterializer.IsDirty;
         _factMaterializer.Invalidate();
         if (hadDirtyWork)
-            BackgroundWork.Fire(_ =>
+            _backgroundWork.Fire(_ =>
             {
                 GetEntityFactStore();
                 return Task.CompletedTask;
@@ -3511,7 +3520,7 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
     /// any Upsert/Remove. Each scope's facts persist in a <c>facts.json</c> sidecar, reused when its
     /// validity token matches the current index and rebuilt otherwise. Invalidated or missing sidecars
     /// are coalesced and flushed by registered background maintenance work rather than synchronously
-    /// on the read path; a later <see cref="BackgroundWork.DrainAsync"/> observes the deferred writes.
+    /// on the read path. Draining this store's background work group observes the deferred writes.
     /// </summary>
     public EntityFactStore GetEntityFactStore()
         => WithWorkspaceSnapshot(lease =>
