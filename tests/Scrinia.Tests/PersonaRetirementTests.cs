@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Scrinia.Commands;
 using Scrinia.Core;
+using Scrinia.Core.Embeddings;
 using Scrinia.Core.Models;
 using Scrinia.Core.Bundles;
 using System.Security.Cryptography;
@@ -37,7 +38,6 @@ public sealed class PersonaRetirementTests
     public async Task AuthoringMatrix_RejectsWithoutMutation(string operation, string path, string? destination)
     {
         using var scope = new TestHelpers.StoreScope();
-        using var provider = EmbeddingsHost.OverrideEmbeddingProviderForTest(null);
         var tools = new ScriniaMcpTools();
         (await tools.MemoryRemember("/notes/peer", ["peer"], "peer")).Should().Contain("status: success");
         if (path.Contains("..") || destination?.Contains("..") == true)
@@ -55,7 +55,7 @@ public sealed class PersonaRetirementTests
             "internal-store" => (await tools.Remember(["body"], MemoryAddress.Parse(path))).ToYaml(),
             "internal-append" => (await tools.AppendChunks(["body"], MemoryAddress.Parse(path))).ToYaml(),
             "link" => await tools.MemoryLink(path, destination!),
-            _ => await RunCli(scope.WorkspaceDir, operation, path, destination)
+            _ => await RunCli(scope.WorkspaceDir, operation, path, destination, sink)
         };
         response.Should().Contain(ErrorCodes.ReservedPathOperationForbidden).And.Contain(Message);
         Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
@@ -208,11 +208,12 @@ public sealed class PersonaRetirementTests
             .Order(StringComparer.Ordinal).ToArray();
     }
 
-    private static async Task<string> RunCli(string root, string operation, string path, string? destination)
+    private static async Task<string> RunCli(string root, string operation, string path, string? destination, IMemoryEventSink sink)
     {
         string file = Path.Combine(root, "input.txt");
         File.WriteAllText(file, "body");
-        var cli = new ScriniaCommands();
+        using var offline = new NullEmbeddingProvider();
+        var cli = new ScriniaCommands { RuntimeOverrides = new(Provider: new(offline), EventSink: new(sink)) };
         using var output = new StringWriter();
         TextWriter previous = Console.Out;
         try
