@@ -250,10 +250,10 @@ public sealed class MaintenanceSerializationAndCompatibilityTests
     {
         var block = new RecoveryBlock("local", "evidence", RecoveryOperation.Restore,
             "operation", RecoveryBlockReason.Malformed, "detail");
-        var projection = new B2RecoveryMaintenanceAdapter()
+        var projection = new RecoveryMaintenanceAdapter()
             .Project(new RecoveryDiscoveryResult([], block), "local").Single();
 
-        RecoveryCleanupDecision decision = new B2RecoveryMaintenanceAdapter().EvaluateCleanup(
+        RecoveryCleanupDecision decision = new RecoveryMaintenanceAdapter().EvaluateCleanup(
             projection, new HashSet<string>(StringComparer.Ordinal));
 
         decision.Eligible.Should().BeFalse();
@@ -261,17 +261,17 @@ public sealed class MaintenanceSerializationAndCompatibilityTests
     }
 
     [Fact]
-    public void QuarantinedB4Evidence_RemainsProtectedUntilExplicitResolution()
+    public void QuarantinedParticipantEvidence_RemainsProtectedUntilExplicitResolution()
     {
-        var state = new B4ParticipantRecoveryState(
+        var state = new TransactionalParticipantRecoveryState(
             "transaction", "operation", "local", "/notes/item", "participant", 1, "participant-1", "kind",
             ["rollback"], new Dictionary<string, string>(), new Dictionary<string, string>(),
             TransactionalParticipantLifecycleState.Ambiguous, "handle", "v1", 0, 0, true, true,
             TransactionalFailureCode.UnknownTransient, "evidence", "journal", "v1",
             TransactionalQuarantineState.Quarantined, "recovery-mismatch");
 
-        RecoveryCleanupDecision decision = new B4ParticipantMaintenanceAdapter().EvaluateCleanup(
-            new B4ParticipantMaintenanceAdapter().Project(state),
+        RecoveryCleanupDecision decision = new ParticipantMaintenanceAdapter().EvaluateCleanup(
+            new ParticipantMaintenanceAdapter().Project(state),
             new HashSet<string>(StringComparer.Ordinal));
 
         decision.Eligible.Should().BeFalse();
@@ -301,11 +301,11 @@ public sealed class MaintenanceSerializationAndCompatibilityTests
     // ── 5. B1–B4 and CLI behavior unchanged ───────────────────────────────────
 
     [Fact]
-    public void B2B3B4Adapters_KeepTheirApprovedProjectionContracts()
+    public void RecoveryAdapters_KeepTheirApprovedProjectionContracts()
     {
-        typeof(B2RecoveryMaintenanceAdapter).Should().NotBeNull();
-        typeof(B3CoordinatorMaintenanceAdapter).Should().NotBeNull();
-        typeof(B4ParticipantMaintenanceAdapter).Should().NotBeNull();
+        typeof(RecoveryMaintenanceAdapter).Should().NotBeNull();
+        typeof(TransactionMaintenanceAdapter).Should().NotBeNull();
+        typeof(ParticipantMaintenanceAdapter).Should().NotBeNull();
         typeof(IRecoveryAdapter).GetMethod("ConsumeParsed").Should().NotBeNull();
         typeof(IRecoveryAdapter).GetMethod("RecoverOrCleanup").Should().NotBeNull();
         typeof(IRecoveryAdapter).GetMethod("Admit").Should().NotBeNull();
@@ -574,10 +574,10 @@ public sealed class MaintenanceSerializationAndCompatibilityTests
         // only after later counted admission as typed protected evidence.
         var block = new RecoveryBlock("local", "evidence", RecoveryOperation.Restore,
             "operation", RecoveryBlockReason.UnsupportedVersion, "detail");
-        var projection = new B2RecoveryMaintenanceAdapter()
+        var projection = new RecoveryMaintenanceAdapter()
             .Project(new RecoveryDiscoveryResult([], block), "local").Single();
 
-        RecoveryCleanupDecision decision = new B2RecoveryMaintenanceAdapter().EvaluateCleanup(
+        RecoveryCleanupDecision decision = new RecoveryMaintenanceAdapter().EvaluateCleanup(
             projection, new HashSet<string>(StringComparer.Ordinal));
 
         decision.Eligible.Should().BeFalse();

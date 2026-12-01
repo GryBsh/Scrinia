@@ -65,7 +65,7 @@ internal enum TransactionalFailureCode
 internal interface IMultiMemoryParticipantAdapterFactory
 {
     Task<IMultiMemoryParticipantAdapter> CreateAsync(MultiMemoryParticipantRequest request, CancellationToken cancellationToken);
-    Task<IMultiMemoryParticipantAdapter> RehydrateAsync(B4ParticipantRehydrationRequest request, CancellationToken cancellationToken);
+    Task<IMultiMemoryParticipantAdapter> RehydrateAsync(TransactionalParticipantRehydrationRequest request, CancellationToken cancellationToken);
 }
 
 internal sealed class MultiMemoryParticipantMismatchException : Exception;
@@ -201,14 +201,14 @@ internal sealed record MultiMemoryTransactionalParticipantRequest
     {
         if (!address.IsValid || address.Kind != MemoryAddressKind.Persistent) throw new ArgumentException("A persistent address is required.", nameof(address));
         Address = address;
-        ParticipantIdentity = B4Validation.Text(participantIdentity, nameof(participantIdentity));
+        ParticipantIdentity = TransactionalParticipantValidation.Text(participantIdentity, nameof(participantIdentity));
         if (contractVersion != 1) throw new ArgumentException("Contract version must be 1.", nameof(contractVersion));
         ContractVersion = contractVersion;
-        OrderingKey = B4Validation.OrderingKey(orderingKey);
-        OperationId = B4Validation.Text(operationId, nameof(operationId));
-        Kind = B4Validation.Text(kind, nameof(kind));
-        Payload = B4Validation.Dictionary(payload, 4096, nameof(payload));
-        Metadata = B4Validation.Dictionary(metadata, 512, nameof(metadata));
+        OrderingKey = TransactionalParticipantValidation.OrderingKey(orderingKey);
+        OperationId = TransactionalParticipantValidation.Text(operationId, nameof(operationId));
+        Kind = TransactionalParticipantValidation.Text(kind, nameof(kind));
+        Payload = TransactionalParticipantValidation.Dictionary(payload, 4096, nameof(payload));
+        Metadata = TransactionalParticipantValidation.Dictionary(metadata, 512, nameof(metadata));
     }
     internal MemoryAddress Address { get; }
     internal string ParticipantIdentity { get; }
@@ -220,7 +220,7 @@ internal sealed record MultiMemoryTransactionalParticipantRequest
     internal IReadOnlyDictionary<string, string> Metadata { get; }
 }
 
-internal static class B4Validation
+internal static class TransactionalParticipantValidation
 {
     internal static string Text(string value, string name, int max = 512) => string.IsNullOrWhiteSpace(value) || value.Length > max
         ? throw new ArgumentException($"{name} must be nonblank and at most {max} characters.", name) : value;
@@ -353,10 +353,10 @@ internal sealed record MultiMemoryTransactionalParticipantOutcome
         string operationId, string kind, bool admitted, TransactionalParticipantLifecycleState lifecycleState,
         bool committed, bool rolledBack, string? evidencePath, string? reason, int ordinal = -1)
     {
-        ParticipantIdentity = B4Validation.Text(participantIdentity, nameof(participantIdentity));
-        OrderingKey = B4Validation.OrderingKey(orderingKey);
-        OperationId = B4Validation.Text(operationId, nameof(operationId));
-        Kind = B4Validation.Text(kind, nameof(kind));
+        ParticipantIdentity = TransactionalParticipantValidation.Text(participantIdentity, nameof(participantIdentity));
+        OrderingKey = TransactionalParticipantValidation.OrderingKey(orderingKey);
+        OperationId = TransactionalParticipantValidation.Text(operationId, nameof(operationId));
+        Kind = TransactionalParticipantValidation.Text(kind, nameof(kind));
         if (!Enum.IsDefined(lifecycleState)) throw new ArgumentException("Lifecycle state is unsupported.", nameof(lifecycleState));
         if (committed && rolledBack) throw new ArgumentException("A participant cannot be both committed and rolled back.");
         Admitted = admitted; LifecycleState = lifecycleState; Committed = committed; RolledBack = rolledBack;
@@ -376,9 +376,9 @@ internal sealed record MultiMemoryTransactionalParticipantOutcome
 }
 
 internal sealed record MultiMemoryAggregateProjectionInput(
-    IReadOnlyList<MultiMemoryParticipantOutcome> B3Outcomes,
-    IReadOnlyList<MultiMemoryTransactionalParticipantOutcome> AdmittedB4Outcomes,
-    IReadOnlyList<MultiMemoryTransactionalParticipantOutcome> NonAdmittedB4Outcomes);
+    IReadOnlyList<MultiMemoryParticipantOutcome> MemoryParticipantOutcomes,
+    IReadOnlyList<MultiMemoryTransactionalParticipantOutcome> AdmittedTransactionalOutcomes,
+    IReadOnlyList<MultiMemoryTransactionalParticipantOutcome> RejectedTransactionalOutcomes);
 
 internal sealed record MultiMemoryAggregateResult
 {
@@ -482,20 +482,20 @@ internal sealed record MultiMemoryAggregateResult
         var requested = requestedParticipants.Select((participant, index) =>
             (Participant: participant, Key: ParticipantOrderKey.Create(participant, index))).ToArray();
         var ordered = requested.OrderBy(item => item.Key).ToArray();
-        Dictionary<(string Subject, string OperationId, string Kind), MultiMemoryParticipantOutcome> b3;
+        Dictionary<(string Subject, string OperationId, string Kind), MultiMemoryParticipantOutcome> memoryOutcomesByKey;
         Dictionary<(string ParticipantIdentity, string OperationId, string Kind), MultiMemoryTransactionalParticipantOutcome> admitted;
         Dictionary<(string ParticipantIdentity, string OperationId, string Kind), MultiMemoryTransactionalParticipantOutcome> rejected;
         try
         {
-            b3 = input.B3Outcomes.ToDictionary(outcome => (outcome.Subject, outcome.OperationId, outcome.Kind));
-            admitted = input.AdmittedB4Outcomes.ToDictionary(outcome => (outcome.ParticipantIdentity, outcome.OperationId, outcome.Kind));
-            rejected = input.NonAdmittedB4Outcomes.ToDictionary(outcome => (outcome.ParticipantIdentity, outcome.OperationId, outcome.Kind));
+            memoryOutcomesByKey = input.MemoryParticipantOutcomes.ToDictionary(outcome => (outcome.Subject, outcome.OperationId, outcome.Kind));
+            admitted = input.AdmittedTransactionalOutcomes.ToDictionary(outcome => (outcome.ParticipantIdentity, outcome.OperationId, outcome.Kind));
+            rejected = input.RejectedTransactionalOutcomes.ToDictionary(outcome => (outcome.ParticipantIdentity, outcome.OperationId, outcome.Kind));
         }
         catch (ArgumentException exception)
         {
             throw InconsistentProjection("Aggregate projection contains duplicate participant outcomes.", exception);
         }
-        var projectedB3 = new List<MultiMemoryParticipantOutcome>();
+        var projectedMemoryOutcomes = new List<MultiMemoryParticipantOutcome>();
         var projectedAdmitted = new List<MultiMemoryTransactionalParticipantOutcome>();
         var projectedRejected = new List<MultiMemoryTransactionalParticipantOutcome>();
         for (int ordinal = 0; ordinal < ordered.Length; ordinal++)
@@ -504,34 +504,34 @@ internal sealed record MultiMemoryAggregateResult
             if (participant.ParticipantIdentity is null)
             {
                 string subject = participant.Address.Value[(participant.Address.Value.LastIndexOf('/') + 1)..];
-                if (!b3.Remove((subject, participant.OperationId, participant.Kind)))
-                    throw InconsistentProjection("B3 projection does not match the requested participant set.");
-                MultiMemoryParticipantOutcome outcome = input.B3Outcomes.Single(item => item.Subject == subject && item.OperationId == participant.OperationId && item.Kind == participant.Kind);
+                if (!memoryOutcomesByKey.Remove((subject, participant.OperationId, participant.Kind)))
+                    throw InconsistentProjection("Memory participant projection does not match the requested participant set.");
+                MultiMemoryParticipantOutcome outcome = input.MemoryParticipantOutcomes.Single(item => item.Subject == subject && item.OperationId == participant.OperationId && item.Kind == participant.Kind);
                 ValidateOrdinal(outcome.Ordinal, ordinal);
-                projectedB3.Add(new MultiMemoryParticipantOutcome(outcome.Subject, outcome.OperationId, outcome.Kind,
+                projectedMemoryOutcomes.Add(new MultiMemoryParticipantOutcome(outcome.Subject, outcome.OperationId, outcome.Kind,
                     outcome.EvidencePath, outcome.Committed, outcome.RolledBack, outcome.Reason, ordinal));
                 continue;
             }
             var key = (participant.ParticipantIdentity, participant.OperationId, participant.Kind);
             if (admitted.Remove(key))
             {
-                MultiMemoryTransactionalParticipantOutcome outcome = input.AdmittedB4Outcomes.Single(item => item.ParticipantIdentity == key.ParticipantIdentity && item.OperationId == key.OperationId && item.Kind == key.Kind);
+                MultiMemoryTransactionalParticipantOutcome outcome = input.AdmittedTransactionalOutcomes.Single(item => item.ParticipantIdentity == key.ParticipantIdentity && item.OperationId == key.OperationId && item.Kind == key.Kind);
                 ValidateOrdinal(outcome.Ordinal, ordinal);
                 projectedAdmitted.Add(new MultiMemoryTransactionalParticipantOutcome(outcome.ParticipantIdentity, outcome.OrderingKey, outcome.OperationId,
                     outcome.Kind, true, outcome.LifecycleState, outcome.Committed, outcome.RolledBack, outcome.EvidencePath, outcome.Reason, ordinal));
             }
             else if (rejected.Remove(key))
             {
-                MultiMemoryTransactionalParticipantOutcome outcome = input.NonAdmittedB4Outcomes.Single(item => item.ParticipantIdentity == key.ParticipantIdentity && item.OperationId == key.OperationId && item.Kind == key.Kind);
+                MultiMemoryTransactionalParticipantOutcome outcome = input.RejectedTransactionalOutcomes.Single(item => item.ParticipantIdentity == key.ParticipantIdentity && item.OperationId == key.OperationId && item.Kind == key.Kind);
                 ValidateOrdinal(outcome.Ordinal, ordinal);
                 projectedRejected.Add(new MultiMemoryTransactionalParticipantOutcome(outcome.ParticipantIdentity, outcome.OrderingKey, outcome.OperationId,
                     outcome.Kind, false, outcome.LifecycleState, false, false, outcome.EvidencePath, outcome.Reason, ordinal));
             }
-            else throw InconsistentProjection("B4 projection does not match the requested participant set.");
+            else throw InconsistentProjection("Transactional participant projection does not match the requested participant set.");
         }
-        if (b3.Count != 0 || admitted.Count != 0 || rejected.Count != 0)
+        if (memoryOutcomesByKey.Count != 0 || admitted.Count != 0 || rejected.Count != 0)
             throw InconsistentProjection("Aggregate projection contains an extra participant.");
-        return ValidatedMultiMemoryAggregateProjection.Create(projectedB3.AsReadOnly(), projectedAdmitted.AsReadOnly(), projectedRejected.AsReadOnly());
+        return ValidatedMultiMemoryAggregateProjection.Create(projectedMemoryOutcomes.AsReadOnly(), projectedAdmitted.AsReadOnly(), projectedRejected.AsReadOnly());
     }
 
     private static void ValidateOrdinal(int ordinal, int expectedOrdinal)
@@ -592,7 +592,7 @@ internal interface IMultiMemoryParticipantAdapter
     string Subject { get; }
     string OperationId { get; }
     string EvidencePath { get; }
-    B4ParticipantRecoveryState? RecoveryState => null;
+    TransactionalParticipantRecoveryState? RecoveryState => null;
     bool? ObservableStateChanged => true;
     Task PrepareAsync(CancellationToken cancellationToken);
     Task<MultiMemoryCommitStatus> GetCommitStatusAsync(CancellationToken cancellationToken);

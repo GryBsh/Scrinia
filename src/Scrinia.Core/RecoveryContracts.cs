@@ -127,7 +127,7 @@ internal sealed record RecoveryDiscoveryResult
     internal MultiMemoryTransactionRecord? CoordinatorRecord { get; }
 }
 
-internal sealed record B2RecoveryMaintenanceProjection(
+internal sealed record RecoveryMaintenanceProjection(
     RecoveryOperation Operation, string Scope, string EvidencePath,
     string CanonicalSubject, string OperationId, RecoveryLifecycleState State,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
@@ -145,31 +145,31 @@ internal sealed record B2RecoveryMaintenanceProjection(
     internal bool VerificationCancellationObserved { get; init; }
 }
 
-internal interface IB2RecoveryMaintenanceAdapter
+internal interface IRecoveryMaintenanceAdapter
 {
-    IReadOnlyList<B2RecoveryMaintenanceProjection> Project(RecoveryDiscoveryResult discovery, string expectedScope);
-    RecoveryCleanupDecision EvaluateCleanup(B2RecoveryMaintenanceProjection view, IReadOnlySet<string> referencedRelativePaths);
+    IReadOnlyList<RecoveryMaintenanceProjection> Project(RecoveryDiscoveryResult discovery, string expectedScope);
+    RecoveryCleanupDecision EvaluateCleanup(RecoveryMaintenanceProjection view, IReadOnlySet<string> referencedRelativePaths);
 }
 
-internal sealed record B3CoordinatorMaintenanceProjection(
+internal sealed record TransactionMaintenanceProjection(
     string Scope, string TransactionId, MultiMemoryTransactionState State,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     IReadOnlyList<MultiMemoryParticipantManifest> Participants,
     IReadOnlyList<MultiMemoryParticipantCompletion> CompletedParticipants,
-    IReadOnlyList<B4ParticipantMaintenanceProjection> TransactionalParticipants,
-    IReadOnlyList<B4RejectedParticipantMaintenanceProjection> RejectedParticipants,
+    IReadOnlyList<ParticipantMaintenanceProjection> TransactionalParticipants,
+    IReadOnlyList<RejectedParticipantMaintenanceProjection> RejectedParticipants,
     bool IsTerminalAndVerified, bool IsPathSafe)
 {
     internal MaintenanceProtectionReason? Protection { get; init; }
 }
 
-internal interface IB3CoordinatorMaintenanceAdapter
+internal interface ITransactionMaintenanceAdapter
 {
-    B3CoordinatorMaintenanceProjection Project(MultiMemoryTransactionRecord record, string expectedScope);
-    RecoveryCleanupDecision EvaluateCleanup(B3CoordinatorMaintenanceProjection projection, IReadOnlySet<string> referencedRelativePaths);
+    TransactionMaintenanceProjection Project(MultiMemoryTransactionRecord record, string expectedScope);
+    RecoveryCleanupDecision EvaluateCleanup(TransactionMaintenanceProjection projection, IReadOnlySet<string> referencedRelativePaths);
 }
 
-internal sealed record B4ParticipantMaintenanceProjection(
+internal sealed record ParticipantMaintenanceProjection(
     string TransactionId, string OperationId, string Scope, string Address,
     string ParticipantIdentity, string OrderingKey, string Kind,
     TransactionalParticipantLifecycleState LifecycleState,
@@ -180,21 +180,21 @@ internal sealed record B4ParticipantMaintenanceProjection(
     internal MaintenanceProtectionReason? Protection { get; init; }
 }
 
-internal sealed record B4RejectedParticipantMaintenanceProjection(
+internal sealed record RejectedParticipantMaintenanceProjection(
     string TransactionId, string OperationId, string Scope, string Address,
     string ParticipantIdentity, string OrderingKey, string Kind,
     TransactionalFailureCode RejectionCode, bool IsPathSafe);
 
-internal sealed record B4QuarantineMaintenanceProjection(
+internal sealed record ParticipantQuarantineProjection(
     string TransactionId, string OperationId, string Scope, string Address,
     TransactionalQuarantineState State, string? Reason, bool IsPathSafe);
 
-internal interface IB4ParticipantMaintenanceAdapter
+internal interface IParticipantMaintenanceAdapter
 {
-    B4ParticipantMaintenanceProjection Project(B4ParticipantRecoveryState state);
-    B4RejectedParticipantMaintenanceProjection ProjectRejected(B4ParticipantRequestMetadata metadata);
-    B4QuarantineMaintenanceProjection ProjectQuarantine(B4ParticipantRecoveryState state);
-    RecoveryCleanupDecision EvaluateCleanup(B4ParticipantMaintenanceProjection projection, IReadOnlySet<string> referencedRelativePaths);
+    ParticipantMaintenanceProjection Project(TransactionalParticipantRecoveryState state);
+    RejectedParticipantMaintenanceProjection ProjectRejected(RejectedParticipantRequestMetadata metadata);
+    ParticipantQuarantineProjection ProjectQuarantine(TransactionalParticipantRecoveryState state);
+    RecoveryCleanupDecision EvaluateCleanup(ParticipantMaintenanceProjection projection, IReadOnlySet<string> referencedRelativePaths);
 }
 
 internal sealed record RecoveryCleanupDecision(

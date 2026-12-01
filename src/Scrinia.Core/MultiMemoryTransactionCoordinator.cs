@@ -86,7 +86,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             .ToArray();
     }
 
-    /// <summary>Admits typed B2 participant handles without beginning their lifecycle.</summary>
+    /// <summary>Admits typed recovery participant handles without beginning their lifecycle.</summary>
     internal async Task<MultiMemoryAdmissionResult> AdmitAsync(
         MultiMemoryTransactionRequest request,
         Func<MultiMemoryParticipantRequest, CancellationToken, Task<IMultiMemoryParticipantAdapter>> admitParticipant,
@@ -276,7 +276,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                 MultiMemoryOutcome.RecoveryRequired, [], exception.Failure, FailureDetail(exception.Failure),
                 SafeRecordPath(directory));
         }
-        var b3Adapters = new List<IMultiMemoryParticipantAdapter>();
+        var memoryAdapters = new List<IMultiMemoryParticipantAdapter>();
         try
         {
             foreach (MultiMemoryParticipantManifest manifest in record.Participants)
@@ -288,20 +288,20 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                         : Task.FromException<IMultiMemoryParticipantAdapter>(new MultiMemoryParticipantMismatchException()))
                     .ConfigureAwait(false) ?? throw new MultiMemoryParticipantMismatchException();
                 ValidateRecoveryAdapter(record.Scope, manifest, adapter);
-                b3Adapters.Add(adapter);
+                memoryAdapters.Add(adapter);
             }
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception)
         {
-            DisposeAdapters(b3Adapters);
+            DisposeAdapters(memoryAdapters);
             return new MultiMemoryAggregateResult(record.TransactionId, scope, MultiMemoryOutcome.RecoveryRequired, [],
-                Classify(exception), "B3 participant recovery could not be proven safe; evidence is retained.", SafeRecordPath(directory));
+                Classify(exception), "Memory participant recovery could not be proven safe; evidence is retained.", SafeRecordPath(directory));
         }
         bool hasTransactionalRecovery = record.TransactionalParticipants is { Count: > 0 } ||
             record.RejectedTransactionalParticipants is { Count: > 0 };
         if (hasTransactionalRecovery)
-            return await RecoverTransactionalParticipantsAsync(record, b3Adapters, directory, _participantAdapterFactory, cancellationToken).ConfigureAwait(false);
+            return await RecoverTransactionalParticipantsAsync(record, memoryAdapters, directory, _participantAdapterFactory, cancellationToken).ConfigureAwait(false);
         if (_recoveryAdapter is null && _scopedRecoveryAdapter is null)
             return new MultiMemoryAggregateResult(record.TransactionId, scope, MultiMemoryOutcome.RecoveryRequired, [],
                 MultiMemoryFailure.Ambiguous, "Participant adapter resolution is unavailable; evidence is retained.", SafeRecordPath(directory));
@@ -309,7 +309,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         var adapters = new List<IMultiMemoryParticipantAdapter>();
         try
         {
-            adapters.AddRange(b3Adapters);
+            adapters.AddRange(memoryAdapters);
             if (record.State == MultiMemoryTransactionState.Prepared)
                 return await AbortPreparedAsync(record, adapters, directory, cancellationToken).ConfigureAwait(false);
             if (record.State == MultiMemoryTransactionState.RecoveryRequired)
@@ -331,14 +331,14 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         MultiMemoryTransactionRequest request, MultiMemoryTransactionRecord record,
         IReadOnlyList<IMultiMemoryParticipantAdapter> adapters)
     {
-        var b4 = new List<MultiMemoryTransactionalParticipantOutcome>();
+        var admittedTransactionalOutcomes = new List<MultiMemoryTransactionalParticipantOutcome>();
         foreach (IMultiMemoryParticipantAdapter adapter in adapters)
         {
-            B4ParticipantRecoveryState? state = adapter.RecoveryState;
+            TransactionalParticipantRecoveryState? state = adapter.RecoveryState;
             MultiMemoryTransactionalParticipantRequest? requested = request.TransactionalParticipants
                 .FirstOrDefault(item => item.Address.ToString() == adapter.Subject && item.OperationId == adapter.OperationId);
             if (state is null && requested is null) continue;
-            b4.Add(new MultiMemoryTransactionalParticipantOutcome(
+            admittedTransactionalOutcomes.Add(new MultiMemoryTransactionalParticipantOutcome(
                 state?.ParticipantIdentity ?? requested!.ParticipantIdentity,
                 state?.OrderingKey ?? requested!.OrderingKey,
                 adapter.OperationId, adapter.Kind, true,
@@ -354,7 +354,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             .Select(item => new MultiMemoryTransactionalParticipantOutcome(item.ParticipantIdentity, item.OrderingKey,
                 item.OperationId, item.Kind, false, TransactionalParticipantLifecycleState.Changed,
                 false, false, null, item.RejectionDetail)).ToArray();
-        IReadOnlyList<MultiMemoryParticipantOutcome> b3 = result.Participants
+        IReadOnlyList<MultiMemoryParticipantOutcome> memoryOutcomes = result.Participants
             .Where(outcome => request.Participants.Any(item => item.OperationId == outcome.OperationId &&
                 item.Kind == outcome.Kind && item.Address.Value.EndsWith('/' + outcome.Subject, StringComparison.Ordinal)))
             .Select(outcome => new MultiMemoryParticipantOutcome(outcome.Subject, outcome.OperationId, outcome.Kind,
@@ -373,10 +373,10 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                     item.participant.Address.Value.EndsWith('/' + subject, StringComparison.Ordinal) :
                     item.participant.ParticipantIdentity == identity))
             .Select(item => item.ordinal).Single();
-        b3 = b3.Select(item => new MultiMemoryParticipantOutcome(item.Subject, item.OperationId, item.Kind,
+        memoryOutcomes = memoryOutcomes.Select(item => new MultiMemoryParticipantOutcome(item.Subject, item.OperationId, item.Kind,
             item.EvidencePath, item.Committed, item.RolledBack, item.Reason,
             OrdinalFor(item.OperationId, item.Kind, null, item.Subject))).ToArray();
-        b4 = b4.Select(item => new MultiMemoryTransactionalParticipantOutcome(item.ParticipantIdentity,
+        admittedTransactionalOutcomes = admittedTransactionalOutcomes.Select(item => new MultiMemoryTransactionalParticipantOutcome(item.ParticipantIdentity,
             item.OrderingKey, item.OperationId, item.Kind, true, item.LifecycleState, item.Committed,
             item.RolledBack, item.EvidencePath, item.Reason,
             OrdinalFor(item.OperationId, item.Kind, item.ParticipantIdentity, item.OperationId))).ToList();
@@ -384,7 +384,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             item.OrderingKey, item.OperationId, item.Kind, false, item.LifecycleState, false, false,
             item.EvidencePath, item.Reason,
             OrdinalFor(item.OperationId, item.Kind, item.ParticipantIdentity, item.OperationId))).ToArray();
-        MultiMemoryAggregateProjectionInput input = new(b3, b4, rejected);
+        MultiMemoryAggregateProjectionInput input = new(memoryOutcomes, admittedTransactionalOutcomes, rejected);
         return MultiMemoryAggregateResult.Create(result.TransactionId, result.Scope, result.Outcome,
             request.RequestedParticipants(record.TransactionId), input, result.Failure, result.Warning, result.EvidencePath);
     }
@@ -392,7 +392,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
     private async Task<MultiMemoryTransactionRecord> UpdateParticipantLifecycleAsync(
         string scopeDirectory,
         MultiMemoryTransactionRecord expected,
-        B4ParticipantRecoveryState participant,
+        TransactionalParticipantRecoveryState participant,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -412,21 +412,21 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
 
     private async Task<MultiMemoryAggregateResult> RecoverTransactionalParticipantsAsync(
         MultiMemoryTransactionRecord record,
-        IReadOnlyList<IMultiMemoryParticipantAdapter> b3Adapters,
+        IReadOnlyList<IMultiMemoryParticipantAdapter> memoryAdapters,
         string directory,
         IMultiMemoryParticipantAdapterFactory? participantFactory,
         CancellationToken cancellationToken)
     {
-        var adapters = new List<IMultiMemoryParticipantAdapter>(b3Adapters);
+        var adapters = new List<IMultiMemoryParticipantAdapter>(memoryAdapters);
         try
         {
-            foreach (B4ParticipantRecoveryState state in record.TransactionalParticipants ?? [])
+            foreach (TransactionalParticipantRecoveryState state in record.TransactionalParticipants ?? [])
             {
                 if (participantFactory is null)
                     throw new MultiMemoryParticipantMismatchException();
                 var manifest = new MultiMemoryParticipantManifest(state.Address, state.OperationId, state.Kind);
                 IMultiMemoryParticipantAdapter adapter = await participantFactory.RehydrateAsync(
-                    new B4ParticipantRehydrationRequest(state, manifest, state.Capabilities), cancellationToken)
+                    new TransactionalParticipantRehydrationRequest(state, manifest, state.Capabilities), cancellationToken)
                     .ConfigureAwait(false) ?? throw new MultiMemoryParticipantMismatchException();
                 ValidateRehydratedAdapter(state, adapter);
                 adapters.Add(adapter);
@@ -434,14 +434,14 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                 {
                     await PersistRecoveryFailureAsync(record, directory, adapters,
                         new MultiMemoryParticipantMismatchException(), cancellationToken).ConfigureAwait(false);
-                    MultiMemoryAggregateResult blocked = RecoveryRequired(record, b3Adapters, MultiMemoryFailure.Ambiguous,
+                    MultiMemoryAggregateResult blocked = RecoveryRequired(record, memoryAdapters, MultiMemoryFailure.Ambiguous,
                         "A handle-less participant state requires explicit recovery; evidence is retained.", directory);
                     return ProjectAggregate(blocked, CreateRecoveryRequest(record), record, adapters);
                 }
             }
             adapters = OrderRecoveryAdapters(record, adapters);
             if (record.TransactionalParticipants is null or { Count: 0 })
-                return await ProjectRejectedOnlyRecoveryAsync(record, b3Adapters, directory, cancellationToken).ConfigureAwait(false);
+                return await ProjectRejectedOnlyRecoveryAsync(record, memoryAdapters, directory, cancellationToken).ConfigureAwait(false);
             if (record.State == MultiMemoryTransactionState.Prepared)
             {
                 MultiMemoryAggregateResult aborted = await AbortPreparedAsync(record, adapters, directory, cancellationToken)
@@ -466,11 +466,11 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
 
     private async Task<MultiMemoryAggregateResult> ProjectRejectedOnlyRecoveryAsync(
         MultiMemoryTransactionRecord record,
-        IReadOnlyList<IMultiMemoryParticipantAdapter> b3Adapters,
+        IReadOnlyList<IMultiMemoryParticipantAdapter> memoryAdapters,
         string directory,
         CancellationToken cancellationToken)
     {
-        var b3Outcomes = b3Adapters.Select(adapter => new MultiMemoryParticipantOutcome(
+        var memoryOutcomes = memoryAdapters.Select(adapter => new MultiMemoryParticipantOutcome(
             adapter.Subject, adapter.OperationId, adapter.Kind, adapter.EvidencePath,
             record.State == MultiMemoryTransactionState.Committed, false, null)).ToArray();
         var rejectedMetadata = record.RejectedTransactionalParticipants ?? [];
@@ -485,20 +485,20 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                     new MultiMemoryTransactionalParticipantRequest(MemoryAddress.Parse(item.Address),
                         item.ParticipantIdentity, item.ContractVersion, item.OrderingKey, item.OperationId, item.Kind,
                         new Dictionary<string, string>(), new Dictionary<string, string>())))).ToArray();
-        (IReadOnlyList<MultiMemoryParticipantOutcome> numberedB3,
+        (IReadOnlyList<MultiMemoryParticipantOutcome> numberedMemoryOutcomes,
             IReadOnlyList<MultiMemoryTransactionalParticipantOutcome> numberedRejected) =
-            AddCanonicalOrdinals(requested, b3Outcomes, rejected);
+            AddCanonicalOrdinals(requested, memoryOutcomes, rejected);
         MultiMemoryAggregateResult result = MultiMemoryAggregateResult.Create(record.TransactionId, record.Scope,
             record.State == MultiMemoryTransactionState.Committed ? MultiMemoryOutcome.Committed : MultiMemoryOutcome.RolledBack,
-            requested, new MultiMemoryAggregateProjectionInput(numberedB3, [], numberedRejected), null, null, null);
+            requested, new MultiMemoryAggregateProjectionInput(numberedMemoryOutcomes, [], numberedRejected), null, null, null);
         await Task.CompletedTask.ConfigureAwait(false);
         return result;
     }
 
-    private static (IReadOnlyList<MultiMemoryParticipantOutcome> B3,
+    private static (IReadOnlyList<MultiMemoryParticipantOutcome> MemoryOutcomes,
         IReadOnlyList<MultiMemoryTransactionalParticipantOutcome> Rejected) AddCanonicalOrdinals(
         IReadOnlyList<MultiMemoryParticipantRequest> requested,
-        IReadOnlyList<MultiMemoryParticipantOutcome> b3,
+        IReadOnlyList<MultiMemoryParticipantOutcome> memoryOutcomes,
         IReadOnlyList<MultiMemoryTransactionalParticipantOutcome> rejected)
     {
         var ordered = requested.OrderBy(participant => participant.ParticipantIdentity is null ? 0 : 1)
@@ -514,7 +514,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                     item.participant.ParticipantIdentity == identity))
             .Select(item => item.ordinal).Single();
         return (
-            b3.Select(item => new MultiMemoryParticipantOutcome(item.Subject, item.OperationId, item.Kind,
+            memoryOutcomes.Select(item => new MultiMemoryParticipantOutcome(item.Subject, item.OperationId, item.Kind,
                 item.EvidencePath, item.Committed, item.RolledBack, item.Reason,
                 OrdinalFor(item.OperationId, item.Kind, null, item.Subject))).ToArray(),
             rejected.Select(item => new MultiMemoryTransactionalParticipantOutcome(item.ParticipantIdentity,
@@ -526,13 +526,13 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
     private static List<IMultiMemoryParticipantAdapter> OrderRecoveryAdapters(
         MultiMemoryTransactionRecord record, IEnumerable<IMultiMemoryParticipantAdapter> adapters)
     {
-        var b4Keys = (record.TransactionalParticipants ?? []).ToDictionary(
+        var transactionalOrderingKeys = (record.TransactionalParticipants ?? []).ToDictionary(
             state => (state.ParticipantIdentity, state.OperationId, state.Kind),
             state => state.OrderingKey);
-        return adapters.OrderBy(adapter => b4Keys.TryGetValue(
+        return adapters.OrderBy(adapter => transactionalOrderingKeys.TryGetValue(
                 (adapter.RecoveryState?.ParticipantIdentity ?? string.Empty, adapter.OperationId, adapter.Kind),
                 out string? orderingKey) ? 1 : 0)
-            .ThenBy(adapter => b4Keys.TryGetValue(
+            .ThenBy(adapter => transactionalOrderingKeys.TryGetValue(
                 (adapter.RecoveryState?.ParticipantIdentity ?? string.Empty, adapter.OperationId, adapter.Kind),
                 out string? orderingKey) ? orderingKey : adapter.Subject, StringComparer.Ordinal)
             .ThenBy(adapter => adapter.Subject, StringComparer.Ordinal).ToList();
@@ -541,28 +541,28 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
     private static MultiMemoryTransactionRequest CreateRecoveryRequest(MultiMemoryTransactionRecord record)
     {
         string TopicAddress(string address) => address;
-        var b3 = record.Participants.Select(manifest => new MultiMemoryParticipantRequest(
+        var memoryRequests = record.Participants.Select(manifest => new MultiMemoryParticipantRequest(
             MultiMemoryTransactionRequest.AddressForScope(record.Scope, manifest.Subject),
             manifest.OperationId, manifest.Kind)).ToArray();
-        var b4 = (record.TransactionalParticipants ?? []).Select(state =>
+        var transactionalRequests = (record.TransactionalParticipants ?? []).Select(state =>
             new MultiMemoryTransactionalParticipantRequest(MemoryAddress.Parse(TopicAddress(state.Address)),
                 state.ParticipantIdentity, state.ContractVersion, state.OrderingKey, state.OperationId, state.Kind,
                 state.Payload, state.Metadata)).Concat((record.RejectedTransactionalParticipants ?? []).Select(item =>
             new MultiMemoryTransactionalParticipantRequest(MemoryAddress.Parse(TopicAddress(item.Address)),
                 item.ParticipantIdentity, item.ContractVersion, item.OrderingKey, item.OperationId, item.Kind,
                 new Dictionary<string, string>(), new Dictionary<string, string>()))).ToArray();
-        return new MultiMemoryTransactionRequest(record.Scope, b3, b4);
+        return new MultiMemoryTransactionRequest(record.Scope, memoryRequests, transactionalRequests);
     }
 
     private async Task PersistRecoveryFailureAsync(MultiMemoryTransactionRecord record, string directory,
         IReadOnlyList<IMultiMemoryParticipantAdapter> adapters, Exception exception, CancellationToken cancellationToken)
     {
         MultiMemoryTransactionRecord expected = record;
-        foreach (B4ParticipantRecoveryState original in record.TransactionalParticipants ?? [])
+        foreach (TransactionalParticipantRecoveryState original in record.TransactionalParticipants ?? [])
         {
-            B4ParticipantRecoveryState state = adapters.Select(adapter => adapter.RecoveryState)
+            TransactionalParticipantRecoveryState state = adapters.Select(adapter => adapter.RecoveryState)
                 .FirstOrDefault(candidate => candidate?.ParticipantIdentity == original.ParticipantIdentity) ?? original;
-            B4ParticipantRecoveryState quarantined = new(state.TransactionId, state.OperationId, state.Scope, state.Address,
+            TransactionalParticipantRecoveryState quarantined = new(state.TransactionId, state.OperationId, state.Scope, state.Address,
                 state.ParticipantIdentity, state.ContractVersion, state.OrderingKey, state.Kind, state.Capabilities,
                 state.Payload, state.Metadata, TransactionalParticipantLifecycleState.Ambiguous,
                 state.PreparedHandleReference, state.PreparedHandleVersion, state.RetryAttempt, state.RetryElapsedMilliseconds,
@@ -577,7 +577,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         List<IMultiMemoryParticipantAdapter> adapters)
     {
         if (record.TransactionalParticipants is null || adapters.Count == 0) return;
-        B4ParticipantRecoveryState[] states = adapters.Select(adapter => adapter.RecoveryState).Where(state => state is not null)
+        TransactionalParticipantRecoveryState[] states = adapters.Select(adapter => adapter.RecoveryState).Where(state => state is not null)
             .Select(state => state!).OrderBy(state => state.OrderingKey, StringComparer.Ordinal).ToArray();
         if (states.Length == 0) return;
         try
@@ -683,7 +683,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         CancellationToken cancellationToken)
     {
         var adapters = new List<IMultiMemoryParticipantAdapter>(ordered.Count);
-        var rejected = new List<B4ParticipantRequestMetadata>();
+        var rejected = new List<RejectedParticipantRequestMetadata>();
         try
         {
             foreach (MultiMemoryParticipantRequest participant in ordered)
@@ -743,12 +743,12 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         }
     }
 
-    private static B4ParticipantRequestMetadata CreateRejectedMetadata(
+    private static RejectedParticipantRequestMetadata CreateRejectedMetadata(
         MultiMemoryParticipantRequest participant, MultiMemoryFailure failure, string detail) =>
         new(participant.TransactionId ?? "unknown", participant.Scope ?? "unknown", participant.Address.ToString(),
-            participant.ParticipantIdentity ?? throw new ArgumentException("B4 identity is required.", nameof(participant)),
-            participant.ContractVersion ?? throw new ArgumentException("B4 contract version is required.", nameof(participant)),
-            participant.OrderingKey ?? throw new ArgumentException("B4 ordering key is required.", nameof(participant)),
+            participant.ParticipantIdentity ?? throw new ArgumentException("Transactional participant identity is required.", nameof(participant)),
+            participant.ContractVersion ?? throw new ArgumentException("Transactional participant contract version is required.", nameof(participant)),
+            participant.OrderingKey ?? throw new ArgumentException("Transactional participant ordering key is required.", nameof(participant)),
             participant.OperationId, participant.Kind, ToTransactionalFailureCode(failure), detail);
 
     private static TransactionalFailureCode ToTransactionalFailureCode(MultiMemoryFailure failure) => failure switch
@@ -760,7 +760,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
 
     private async Task<MultiMemoryAggregateResult> ExecuteUnderLockAsync(string transactionId,
         MultiMemoryTransactionRequest request, IReadOnlyList<IMultiMemoryParticipantAdapter> adapters,
-        IReadOnlyList<B4ParticipantRequestMetadata> rejectedTransactionalParticipants,
+        IReadOnlyList<RejectedParticipantRequestMetadata> rejectedTransactionalParticipants,
         CancellationToken cancellationToken)
     {
         string directory = StoreDirectory(request.Scope);
@@ -782,7 +782,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                 cancellationToken.ThrowIfCancellationRequested();
                 await adapter.PrepareAsync(cancellationToken).ConfigureAwait(false);
             }
-            B4ParticipantRecoveryState[] states = adapters
+            TransactionalParticipantRecoveryState[] states = adapters
                 .Select(adapter => adapter.RecoveryState)
                 .Where(state => state is not null)
                 .Select(state => state!)
@@ -791,7 +791,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             if (states.Length > 0)
                 record = MultiMemoryTransactionRecordCodec.WithTransactionalParticipants(record, states, DateTimeOffset.UtcNow);
             Publish(directory, record, MultiMemoryTransactionTransition.PreparedPublished);
-            foreach (B4ParticipantRecoveryState state in states)
+            foreach (TransactionalParticipantRecoveryState state in states)
                 record = await UpdateParticipantLifecycleAsync(directory, record, state, cancellationToken).ConfigureAwait(false);
             record = MultiMemoryTransactionRecordCodec.WithState(record, MultiMemoryTransactionState.Committed, DateTimeOffset.UtcNow);
             try
@@ -903,7 +903,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         IMultiMemoryParticipantAdapter adapter,
         CancellationToken cancellationToken)
     {
-        B4ParticipantRecoveryState? state = adapter.RecoveryState;
+        TransactionalParticipantRecoveryState? state = adapter.RecoveryState;
         return state is null
             ? record
             : await UpdateParticipantLifecycleAsync(StoreDirectory(record.Scope), record, state, cancellationToken)
@@ -1002,10 +1002,10 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             throw new MultiMemoryParticipantMismatchException();
     }
 
-    private static void ValidateRehydratedAdapter(B4ParticipantRecoveryState state,
+    private static void ValidateRehydratedAdapter(TransactionalParticipantRecoveryState state,
         IMultiMemoryParticipantAdapter adapter)
     {
-        B4ParticipantRecoveryState? snapshot = adapter.RecoveryState;
+        TransactionalParticipantRecoveryState? snapshot = adapter.RecoveryState;
         if (adapter.Scope != state.Scope || adapter.Subject != state.Address ||
             adapter.OperationId != state.OperationId || adapter.Kind != state.Kind ||
             !MultiMemoryParticipantOutcome.IsSafeEvidencePath(adapter.EvidencePath) || snapshot is null ||
@@ -1232,7 +1232,7 @@ internal sealed class CompletedProofParticipantAdapter : IMultiMemoryParticipant
 internal sealed record MultiMemoryAdmissionResult
 {
     internal MultiMemoryAdmissionResult(IReadOnlyList<IMultiMemoryParticipantAdapter> participants,
-        IReadOnlyList<B4ParticipantRequestMetadata>? rejectedTransactionalParticipants = null)
+        IReadOnlyList<RejectedParticipantRequestMetadata>? rejectedTransactionalParticipants = null)
     {
         ArgumentNullException.ThrowIfNull(participants);
         Participants = Array.AsReadOnly(participants.ToArray());
@@ -1257,7 +1257,7 @@ internal sealed record MultiMemoryAdmissionResult
     internal string? Warning { get; }
     internal string? EvidencePath { get; }
     internal bool CleanupFailed { get; }
-    internal IReadOnlyList<B4ParticipantRequestMetadata> RejectedTransactionalParticipants { get; }
+    internal IReadOnlyList<RejectedParticipantRequestMetadata> RejectedTransactionalParticipants { get; }
 }
 
 internal sealed class MultiMemoryAdmissionException : Exception

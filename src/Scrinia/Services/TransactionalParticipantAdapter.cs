@@ -59,7 +59,7 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
         _retryBudget = CreateRetryBudget(participant.Descriptor.RetryPolicy);
     }
 
-    internal TransactionalParticipantAdapter(ITransactionalMemoryParticipant participant, B4ParticipantRecoveryState state)
+    internal TransactionalParticipantAdapter(ITransactionalMemoryParticipant participant, TransactionalParticipantRecoveryState state)
     {
         _participant = participant ?? throw new ArgumentNullException(nameof(participant));
         _transactionId = state.TransactionId; _scope = state.Scope; _address = MemoryAddress.Parse(state.Address);
@@ -86,7 +86,7 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
     public string Subject => _address.ToString();
     public string OperationId => _operationId;
     public string EvidencePath => _evidencePath;
-    public B4ParticipantRecoveryState? RecoveryState => CreateRecoveryState();
+    public TransactionalParticipantRecoveryState? RecoveryState => CreateRecoveryState();
 
     public async Task PrepareAsync(CancellationToken cancellationToken)
     {
@@ -275,13 +275,13 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
         _quarantineReason = ambiguous ? "ambiguous participant state" : null;
     }
 
-    private B4ParticipantRecoveryState? CreateRecoveryState()
+    private TransactionalParticipantRecoveryState? CreateRecoveryState()
     {
         if (_preparedHandle is null && _lifecycleState is TransactionalParticipantLifecycleState.Prepared or TransactionalParticipantLifecycleState.Committed)
             return null;
         Scrinia.Core.TransactionalFailureCode? failureCode = _lastFailure is null ? null : (Scrinia.Core.TransactionalFailureCode)(int)_lastFailure.Code;
         string? evidenceReference = _lastEvidence?.EvidenceReference ?? (_evidencePath.Length == 0 ? null : _evidencePath);
-        return new B4ParticipantRecoveryState(_transactionId, _operationId, _scope, _address.ToString(),
+        return new TransactionalParticipantRecoveryState(_transactionId, _operationId, _scope, _address.ToString(),
             _participantIdentity, _contractVersion, _orderingKey, _kind, _capabilities, _payload, _metadata,
             _lifecycleState, _preparedHandle?.Reference, _preparedHandle?.Version, _retryAttempt, _retryElapsedMilliseconds,
             _stateMayHaveChanged, _ambiguous, failureCode, evidenceReference,

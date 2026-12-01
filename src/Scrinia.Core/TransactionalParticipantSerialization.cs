@@ -4,10 +4,10 @@ using System.Text.Json.Serialization;
 
 namespace Scrinia.Core;
 
-internal sealed record B4ParticipantRecoveryState
+internal sealed record TransactionalParticipantRecoveryState
 {
     [JsonConstructor]
-    internal B4ParticipantRecoveryState(string transactionId, string operationId, string scope, string address,
+    internal TransactionalParticipantRecoveryState(string transactionId, string operationId, string scope, string address,
         string participantIdentity, int contractVersion, string orderingKey, string kind, IReadOnlyList<string> capabilities,
         IReadOnlyDictionary<string, string> payload, IReadOnlyDictionary<string, string> metadata,
         TransactionalParticipantLifecycleState lifecycleState, string? preparedHandleReference, string? preparedHandleVersion,
@@ -15,34 +15,34 @@ internal sealed record B4ParticipantRecoveryState
         TransactionalFailureCode? lastFailureCode, string? evidenceReference, string? evidenceKind, string? evidenceVersion,
         TransactionalQuarantineState quarantineState, string? quarantineReason)
     {
-        TransactionId = B4Validation.Text(transactionId, nameof(transactionId));
-        OperationId = B4Validation.Text(operationId, nameof(operationId));
-        Scope = B4Validation.Text(scope, nameof(scope));
+        TransactionId = TransactionalParticipantValidation.Text(transactionId, nameof(transactionId));
+        OperationId = TransactionalParticipantValidation.Text(operationId, nameof(operationId));
+        Scope = TransactionalParticipantValidation.Text(scope, nameof(scope));
         if (!Models.MemoryAddress.TryParse(address, out var parsed, out _) || parsed.Kind != Models.MemoryAddressKind.Persistent)
             throw new ArgumentException("A persistent address is required.", nameof(address));
         Address = parsed.ToString();
-        ParticipantIdentity = B4Validation.Text(participantIdentity, nameof(participantIdentity));
+        ParticipantIdentity = TransactionalParticipantValidation.Text(participantIdentity, nameof(participantIdentity));
         if (contractVersion != 1) throw new ArgumentException("Contract version must be 1.", nameof(contractVersion));
         ContractVersion = contractVersion;
-        OrderingKey = B4Validation.OrderingKey(orderingKey);
-        Kind = B4Validation.Text(kind, nameof(kind));
-        Capabilities = B4Validation.Capabilities(capabilities);
-        Payload = B4Validation.Dictionary(payload, 4096, nameof(payload));
-        Metadata = B4Validation.Dictionary(metadata, 512, nameof(metadata));
+        OrderingKey = TransactionalParticipantValidation.OrderingKey(orderingKey);
+        Kind = TransactionalParticipantValidation.Text(kind, nameof(kind));
+        Capabilities = TransactionalParticipantValidation.Capabilities(capabilities);
+        Payload = TransactionalParticipantValidation.Dictionary(payload, 4096, nameof(payload));
+        Metadata = TransactionalParticipantValidation.Dictionary(metadata, 512, nameof(metadata));
         if (!Enum.IsDefined(lifecycleState)) throw new ArgumentException("Lifecycle state is unsupported.", nameof(lifecycleState));
         if (retryAttempt is < 0 or > 8 || retryElapsedMilliseconds is < 0 or > 300000)
             throw new ArgumentException("Retry metadata is outside its bounds.");
         if ((preparedHandleReference is null) != (preparedHandleVersion is null) ||
-            (preparedHandleReference is not null && (!B4Validation.SafeReference(preparedHandleReference) || !B4Validation.SafeReference(preparedHandleVersion!))))
+            (preparedHandleReference is not null && (!TransactionalParticipantValidation.SafeReference(preparedHandleReference) || !TransactionalParticipantValidation.SafeReference(preparedHandleVersion!))))
             throw new ArgumentException("Prepared handle must be a safe complete pair.");
         if (evidenceReference is null != (evidenceKind is null) || evidenceReference is null != (evidenceVersion is null) ||
-            evidenceReference is not null && !B4Validation.SafeReference(evidenceReference))
+            evidenceReference is not null && !TransactionalParticipantValidation.SafeReference(evidenceReference))
             throw new ArgumentException("Evidence must be a safe complete tuple.");
         if (!Enum.IsDefined(quarantineState) || quarantineState == TransactionalQuarantineState.None != (quarantineReason is null) ||
-            quarantineReason is not null && !B4Validation.SafeReference(quarantineReason))
+            quarantineReason is not null && !TransactionalParticipantValidation.SafeReference(quarantineReason))
             throw new ArgumentException("Quarantine state is inconsistent.");
         if (lastFailureCode is not null && !Enum.IsDefined(lastFailureCode.Value)) throw new ArgumentException("Failure code is unsupported.");
-        B4Validation.ValidateLifecycle(lifecycleState, preparedHandleReference, preparedHandleVersion,
+        TransactionalParticipantValidation.ValidateLifecycle(lifecycleState, preparedHandleReference, preparedHandleVersion,
             stateMayHaveChanged, ambiguous);
         PreparedHandleReference = preparedHandleReference; PreparedHandleVersion = preparedHandleVersion;
         LifecycleState = lifecycleState; RetryAttempt = retryAttempt; RetryElapsedMilliseconds = retryElapsedMilliseconds;
@@ -62,34 +62,34 @@ internal sealed record B4ParticipantRecoveryState
     public string? QuarantineReason { get; }
 }
 
-internal sealed record B4ParticipantRehydrationRequest
+internal sealed record TransactionalParticipantRehydrationRequest
 {
     [JsonConstructor]
-    internal B4ParticipantRehydrationRequest(B4ParticipantRecoveryState state, MultiMemoryParticipantManifest manifest, IReadOnlyList<string> capabilities)
+    internal TransactionalParticipantRehydrationRequest(TransactionalParticipantRecoveryState state, MultiMemoryParticipantManifest manifest, IReadOnlyList<string> capabilities)
     {
         State = state ?? throw new ArgumentNullException(nameof(state)); Manifest = manifest ?? throw new ArgumentNullException(nameof(manifest));
-        Capabilities = B4Validation.Capabilities(capabilities);
+        Capabilities = TransactionalParticipantValidation.Capabilities(capabilities);
         if (!Capabilities.SequenceEqual(State.Capabilities, StringComparer.Ordinal))
             throw new ArgumentException("Rehydration capabilities do not match persisted state.");
         if (!string.Equals(State.Address, Manifest.Subject, StringComparison.Ordinal) || State.OperationId != Manifest.OperationId || State.Kind != Manifest.Kind)
             throw new ArgumentException("Manifest does not match persisted participant state.");
     }
-    public B4ParticipantRecoveryState State { get; } public MultiMemoryParticipantManifest Manifest { get; } public IReadOnlyList<string> Capabilities { get; }
+    public TransactionalParticipantRecoveryState State { get; } public MultiMemoryParticipantManifest Manifest { get; } public IReadOnlyList<string> Capabilities { get; }
 }
 
-internal sealed record B4ParticipantRequestMetadata
+internal sealed record RejectedParticipantRequestMetadata
 {
     [JsonConstructor]
-    internal B4ParticipantRequestMetadata(string transactionId, string scope, string address, string participantIdentity, int contractVersion,
+    internal RejectedParticipantRequestMetadata(string transactionId, string scope, string address, string participantIdentity, int contractVersion,
         string orderingKey, string operationId, string kind, TransactionalFailureCode rejectionCode, string rejectionDetail)
     {
-        TransactionId = B4Validation.Text(transactionId, nameof(transactionId)); Scope = B4Validation.Text(scope, nameof(scope));
+        TransactionId = TransactionalParticipantValidation.Text(transactionId, nameof(transactionId)); Scope = TransactionalParticipantValidation.Text(scope, nameof(scope));
         if (!Models.MemoryAddress.TryParse(address, out var parsed, out _) || parsed.Kind != Models.MemoryAddressKind.Persistent) throw new ArgumentException("A persistent address is required.", nameof(address));
-        Address = parsed.ToString(); ParticipantIdentity = B4Validation.Text(participantIdentity, nameof(participantIdentity));
+        Address = parsed.ToString(); ParticipantIdentity = TransactionalParticipantValidation.Text(participantIdentity, nameof(participantIdentity));
         if (contractVersion != 1) throw new ArgumentException("Contract version must be 1.", nameof(contractVersion)); ContractVersion = contractVersion;
-        OrderingKey = B4Validation.OrderingKey(orderingKey); OperationId = B4Validation.Text(operationId, nameof(operationId)); Kind = B4Validation.Text(kind, nameof(kind));
+        OrderingKey = TransactionalParticipantValidation.OrderingKey(orderingKey); OperationId = TransactionalParticipantValidation.Text(operationId, nameof(operationId)); Kind = TransactionalParticipantValidation.Text(kind, nameof(kind));
         if (!Enum.IsDefined(rejectionCode)) throw new ArgumentException("Failure code is unsupported.", nameof(rejectionCode));
-        RejectionCode = rejectionCode; RejectionDetail = B4Validation.Text(rejectionDetail, nameof(rejectionDetail));
+        RejectionCode = rejectionCode; RejectionDetail = TransactionalParticipantValidation.Text(rejectionDetail, nameof(rejectionDetail));
     }
     public string TransactionId { get; } public string Scope { get; } public string Address { get; } public string ParticipantIdentity { get; }
     public int ContractVersion { get; } public string OrderingKey { get; } public string OperationId { get; } public string Kind { get; }

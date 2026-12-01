@@ -8,10 +8,10 @@ namespace Scrinia.Tests;
 public sealed partial class MultiMemoryTransactionContractTests
 {
     [Fact]
-    public void B4_record_round_trip_uses_canonical_durable_json()
+    public void Participant_record_round_trip_uses_canonical_durable_json()
     {
         var timestamp = new DateTimeOffset(2026, 9, 12, 0, 0, 0, TimeSpan.Zero);
-        var participant = new B4ParticipantRecoveryState(
+        var participant = new TransactionalParticipantRecoveryState(
             "tx-1", "op-1", "local-topic:notes", "/notes/a", "participant", 1, "participant-key", "memory",
             ["alpha", "zeta"], new Dictionary<string, string> { ["body"] = "value" },
             new Dictionary<string, string> { ["source"] = "test" },
@@ -33,10 +33,10 @@ public sealed partial class MultiMemoryTransactionContractTests
     }
 
     [Fact]
-    public void B4_record_round_trip_preserves_retry_metadata_and_evidence_triple()
+    public void Participant_record_round_trip_preserves_retry_metadata_and_evidence_triple()
     {
         var timestamp = new DateTimeOffset(2026, 9, 12, 0, 0, 0, TimeSpan.Zero);
-        var participant = new B4ParticipantRecoveryState(
+        var participant = new TransactionalParticipantRecoveryState(
             "tx-1", "op-1", "local-topic:notes", "/notes/a", "participant", 1, "participant-key", "memory",
             ["alpha"], new Dictionary<string, string> { ["body"] = "value" },
             new Dictionary<string, string> { ["source"] = "test" },
@@ -57,7 +57,7 @@ public sealed partial class MultiMemoryTransactionContractTests
     }
 
     [Fact]
-    public void B4_lifecycle_requires_truth_table_consistency()
+    public void Participant_lifecycle_requires_truth_table_consistency()
     {
         FluentActions.Invoking(() => NewParticipant(
             TransactionalParticipantLifecycleState.Prepared, null, null, false, false))
@@ -76,7 +76,7 @@ public sealed partial class MultiMemoryTransactionContractTests
     [InlineData(2, false, false, false)]
     [InlineData(3, false, true, false)]
     [InlineData(4, false, true, true)]
-    public void B4_lifecycle_accepts_representative_valid_matrix_rows(
+    public void Participant_lifecycle_accepts_representative_valid_matrix_rows(
         int state, bool hasHandle, bool changed, bool ambiguous)
     {
         FluentActions.Invoking(() => NewParticipant((TransactionalParticipantLifecycleState)state, hasHandle ? "handle/1" : null,
@@ -86,11 +86,11 @@ public sealed partial class MultiMemoryTransactionContractTests
     [Theory]
     [InlineData(3, false)]
     [InlineData(4, true)]
-    public void B4_lifecycle_accepts_handleless_evidence_only_states(
+    public void Participant_lifecycle_accepts_handleless_evidence_only_states(
         int stateValue, bool ambiguous)
     {
         var state = (TransactionalParticipantLifecycleState)stateValue;
-        FluentActions.Invoking(() => new B4ParticipantRecoveryState(
+        FluentActions.Invoking(() => new TransactionalParticipantRecoveryState(
             "tx-1", "op-1", "local-topic:notes", "/notes/a", "participant", 1, "participant-key", "memory",
             ["alpha"], new Dictionary<string, string> { ["body"] = "value" },
             new Dictionary<string, string> { ["source"] = "test" }, state, null, null, 1, 10, true, ambiguous,
@@ -100,7 +100,7 @@ public sealed partial class MultiMemoryTransactionContractTests
     }
 
     [Fact]
-    public void B4_enum_wire_values_are_case_sensitive()
+    public void Participant_enum_wire_values_are_case_sensitive()
     {
         var json = Encoding.UTF8.GetString(MultiMemoryTransactionRecordCodec.Serialize(NewRecord()));
         json = json.Replace("\"prepared\"", "\"Prepared\"", StringComparison.Ordinal);
@@ -110,7 +110,7 @@ public sealed partial class MultiMemoryTransactionContractTests
     }
 
     [Fact]
-    public void B4_write_expected_rejects_every_mutated_admitted_snapshot_field()
+    public void Write_expected_rejects_every_mutated_admitted_snapshot_field()
     {
         string root = Path.Combine(Path.GetTempPath(), "scrinia-b4-snapshot-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -149,10 +149,10 @@ public sealed partial class MultiMemoryTransactionContractTests
     }
 
     [Fact]
-    public void B4_write_expected_rejects_cross_list_transactional_collisions()
+    public void Write_expected_rejects_cross_list_transactional_collisions()
     {
         var expected = NewRecord();
-        var rejected = new B4ParticipantRequestMetadata("tx-1", "local-topic:notes", "/notes/a", "participant",
+        var rejected = new RejectedParticipantRequestMetadata("tx-1", "local-topic:notes", "/notes/a", "participant",
             1, "participant-key", "op-1", "memory", TransactionalFailureCode.Veto, "rejected");
         var replacement = new MultiMemoryTransactionRecord(expected.Format, expected.Version, expected.TransactionId,
             expected.Scope, expected.State, expected.Participants, expected.CreatedAt, expected.UpdatedAt,
@@ -173,7 +173,7 @@ public sealed partial class MultiMemoryTransactionContractTests
     }
 
     [Fact]
-    public void B4_write_expected_rejects_mutated_rejected_snapshot_fields()
+    public void Write_expected_rejects_mutated_rejected_snapshot_fields()
     {
         var expected = NewRecordWithRejected();
         var original = expected.RejectedTransactionalParticipants![0];
@@ -234,18 +234,18 @@ public sealed partial class MultiMemoryTransactionContractTests
         var record = NewRecord();
         return new MultiMemoryTransactionRecord(record.Format, record.Version, record.TransactionId, record.Scope, record.State,
             record.Participants, record.CreatedAt, record.UpdatedAt, transactionalParticipants: record.TransactionalParticipants,
-            rejectedTransactionalParticipants: [new B4ParticipantRequestMetadata("tx-1", "local-topic:notes", "/notes/b",
+            rejectedTransactionalParticipants: [new RejectedParticipantRequestMetadata("tx-1", "local-topic:notes", "/notes/b",
                 "rejected", 1, "rejected-key", "op-2", "memory", TransactionalFailureCode.Veto, "rejected")]);
     }
 
-    private static B4ParticipantRecoveryState NewParticipant(
+    private static TransactionalParticipantRecoveryState NewParticipant(
         TransactionalParticipantLifecycleState state, string? handle, string? version, bool changed, bool ambiguous) =>
         new("tx-1", "op-1", "local-topic:notes", "/notes/a", "participant", 1, "participant-key", "memory",
             ["alpha", "zeta"], new Dictionary<string, string> { ["body"] = "value" },
             new Dictionary<string, string> { ["source"] = "test" }, state, handle, version, 0, 0, changed, ambiguous,
             null, null, null, null, TransactionalQuarantineState.None, null);
 
-    private static B4ParticipantRecoveryState NewParticipantWith(B4ParticipantRecoveryState value,
+    private static TransactionalParticipantRecoveryState NewParticipantWith(TransactionalParticipantRecoveryState value,
         string? address = null, string? participantIdentity = null, string? orderingKey = null,
         string? operationId = null, string? kind = null, int? contractVersion = null,
         IReadOnlyList<string>? capabilities = null, IReadOnlyDictionary<string, string>? payload = null,
@@ -257,7 +257,7 @@ public sealed partial class MultiMemoryTransactionContractTests
             value.StateMayHaveChanged, value.Ambiguous, value.LastFailureCode, value.EvidenceReference, value.EvidenceKind,
             value.EvidenceVersion, value.QuarantineState, value.QuarantineReason);
 
-    private static B4ParticipantRequestMetadata NewRejectedWith(B4ParticipantRequestMetadata value,
+    private static RejectedParticipantRequestMetadata NewRejectedWith(RejectedParticipantRequestMetadata value,
         string? address = null, string? participantIdentity = null, string? orderingKey = null,
         string? operationId = null, string? kind = null, TransactionalFailureCode? rejectionCode = null,
         string? rejectionDetail = null) =>

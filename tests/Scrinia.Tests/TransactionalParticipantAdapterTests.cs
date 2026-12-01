@@ -383,7 +383,7 @@ public sealed class TransactionalParticipantAdapterTests
     [Fact]
     public void Rehydration_preserves_complete_evidence_triple()
     {
-        var state = new B4ParticipantRecoveryState(
+        var state = new TransactionalParticipantRecoveryState(
             "tx", "op", "scope", "/memory/item", "participant", 1, "participant-key", "kind",
             ["transaction"], new Dictionary<string, string>(), new Dictionary<string, string>(),
             TransactionalParticipantLifecycleState.Ambiguous, "opaque", "v1", 3, 42, true, true,

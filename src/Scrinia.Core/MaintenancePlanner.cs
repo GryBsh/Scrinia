@@ -5,7 +5,7 @@ namespace Scrinia.Core;
 // B5 design §5 — bounded candidate planning. Pure planning only: no deletion,
 // no lock admission, no cursor signing, no policy loading, no CLI, no scheduler.
 // Consumes MaintenanceContracts, MaintenancePolicy, IRecoveryEvidenceVerifier
-// results, B2/B3/B4 projections, and PathContainment without modifying them.
+// results, recovery, transaction, and participant projections, and PathContainment.
 internal sealed record MaintenancePlannerCandidate(
     ushort ScopeOrdinal,
     MaintenanceCandidateKind Kind,
@@ -275,7 +275,7 @@ internal static class MaintenancePlanner
     }
 
     internal static MaintenancePlannerCandidate FromB2(
-        B2RecoveryMaintenanceProjection view,
+        RecoveryMaintenanceProjection view,
         ushort scopeOrdinal,
         MaintenanceCandidateKey key,
         MaintenanceHash256 subjectDigest,
@@ -308,7 +308,7 @@ internal static class MaintenancePlanner
     }
 
     internal static MaintenancePlannerCandidate FromB3(
-        B3CoordinatorMaintenanceProjection view,
+        TransactionMaintenanceProjection view,
         ushort scopeOrdinal,
         MaintenanceCandidateKey key,
         MaintenanceHash256 subjectDigest,
@@ -336,7 +336,7 @@ internal static class MaintenancePlanner
     }
 
     internal static MaintenancePlannerCandidate FromB4(
-        B4ParticipantMaintenanceProjection view,
+        ParticipantMaintenanceProjection view,
         ushort scopeOrdinal,
         MaintenanceCandidateKey key,
         MaintenanceHash256 subjectDigest,

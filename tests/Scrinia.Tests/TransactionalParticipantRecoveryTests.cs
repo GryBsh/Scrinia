@@ -9,7 +9,7 @@ namespace Scrinia.Tests;
 public sealed class TransactionalParticipantRecoveryTests
 {
     [Fact]
-    public async Task LegacyLocalTopicRecoveryPreservesB3AggregateAddressConstruction()
+    public async Task LegacyLocalTopicRecoveryPreservesMemoryParticipantAddressConstruction()
     {
         using var store = CreateStore();
         string directory = store.GetStoreDirForScope("local-topic:notes");
@@ -45,14 +45,14 @@ public sealed class TransactionalParticipantRecoveryTests
             MultiMemoryTransactionState.Prepared,
             [new MultiMemoryParticipantManifest("a", "op-a", "memory")], now, now,
             rejectedTransactionalParticipants:
-            [new B4ParticipantRequestMetadata("tx-rejected", "local:notes", "/notes/b", "plugin", 1,
+            [new RejectedParticipantRequestMetadata("tx-rejected", "local:notes", "/notes/b", "plugin", 1,
                 "plugin-key", "op-b", "memory", Scrinia.Core.TransactionalFailureCode.Permanent, "not available")]);
         MultiMemoryTransactionRecordCodec.Write(directory, record);
-        var b3 = new TestAdapter("a", "op-a", "local:notes");
+        var memoryAdapter = new TestAdapter("a", "op-a", "local:notes");
         var factory = new CountingFactory();
 
         MultiMemoryAggregateResult result = await new MultiMemoryTransactionCoordinator(store,
-            (_, _, _) => Task.FromResult<IMultiMemoryParticipantAdapter>(b3), factory).RecoverAsync("local:notes");
+            (_, _, _) => Task.FromResult<IMultiMemoryParticipantAdapter>(memoryAdapter), factory).RecoverAsync("local:notes");
 
         result.NonAdmittedParticipants.Should().ContainSingle(item => item.ParticipantIdentity == "plugin");
         result.NonAdmittedParticipants.Single().Ordinal.Should().Be(1);
@@ -85,7 +85,7 @@ public sealed class TransactionalParticipantRecoveryTests
         string directory = store.GetStoreDirForScope("local-topic:notes");
         Directory.CreateDirectory(directory);
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        var state = new B4ParticipantRecoveryState("tx-handleless", "op-b", "local-topic:notes", "/notes/b",
+        var state = new TransactionalParticipantRecoveryState("tx-handleless", "op-b", "local-topic:notes", "/notes/b",
             "participant", 1, "participant-key", "memory", ["alpha"],
             new Dictionary<string, string> { ["body"] = "value" },
             new Dictionary<string, string> { ["source"] = "test" }, TransactionalParticipantLifecycleState.Changed,
@@ -107,7 +107,7 @@ public sealed class TransactionalParticipantRecoveryTests
         result.Outcome.Should().Be(MultiMemoryOutcome.RecoveryRequired);
         participant.CallbackCount.Should().Be(0);
         var persisted = MultiMemoryTransactionRecordCodec.Read(directory, "local-topic:notes");
-        persisted.TransactionalParticipants.Should().ContainSingle().Which.Should().Match<B4ParticipantRecoveryState>(
+        persisted.TransactionalParticipants.Should().ContainSingle().Which.Should().Match<TransactionalParticipantRecoveryState>(
             item => item.LifecycleState == TransactionalParticipantLifecycleState.Ambiguous &&
                 item.QuarantineState == TransactionalQuarantineState.Quarantined &&
                 item.EvidenceReference == "evidence/1");
@@ -128,7 +128,7 @@ public sealed class TransactionalParticipantRecoveryTests
             throw new InvalidOperationException();
         }
 
-        public Task<IMultiMemoryParticipantAdapter> RehydrateAsync(B4ParticipantRehydrationRequest request, CancellationToken cancellationToken)
+        public Task<IMultiMemoryParticipantAdapter> RehydrateAsync(TransactionalParticipantRehydrationRequest request, CancellationToken cancellationToken)
         {
             RehydrateCalls++;
             throw new InvalidOperationException();

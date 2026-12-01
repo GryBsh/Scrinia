@@ -434,9 +434,7 @@ internal sealed class RecoveryDiscoveryCoordinator
         _ => RecoveryBlockReason.Malformed
     };
 
-    // Single source of truth for RecoveryBlockReason -> MaintenanceProtectionReason. Both the B2
-    // projection and the B3 coordinator adapter delegate here, so a new RecoveryBlockReason member
-    // maps identically in each and the two can no longer drift.
+    // Recovery and transaction maintenance adapters share this mapping from blocks to protection reasons.
     internal static MaintenanceProtectionReason MapProtection(RecoveryBlockReason reason) => reason switch
     {
         RecoveryBlockReason.Malformed => MaintenanceProtectionReason.Malformed,
@@ -461,14 +459,14 @@ internal sealed class RecoveryDiscoveryCoordinator
     }
 }
 
-internal sealed class B2RecoveryMaintenanceAdapter : IB2RecoveryMaintenanceAdapter
+internal sealed class RecoveryMaintenanceAdapter : IRecoveryMaintenanceAdapter
 {
     private readonly string? _evidenceRoot;
 
-    internal B2RecoveryMaintenanceAdapter(string? evidenceRoot = null) =>
+    internal RecoveryMaintenanceAdapter(string? evidenceRoot = null) =>
         _evidenceRoot = evidenceRoot is null ? null : PathContainment.ResolveCanonical(evidenceRoot);
 
-    public IReadOnlyList<B2RecoveryMaintenanceProjection> Project(RecoveryDiscoveryResult discovery, string expectedScope)
+    public IReadOnlyList<RecoveryMaintenanceProjection> Project(RecoveryDiscoveryResult discovery, string expectedScope)
     {
         ArgumentNullException.ThrowIfNull(discovery);
         RequireScope(expectedScope);
@@ -487,7 +485,7 @@ internal sealed class B2RecoveryMaintenanceAdapter : IB2RecoveryMaintenanceAdapt
             bool verified = verification.Outcome == RecoveryVerificationOutcome.Verified;
             string evidenceRoot = _evidenceRoot ?? EvidenceRoot(candidate);
             bool pathSafe = IsSafeEvidencePath(candidate.EvidencePath, evidenceRoot);
-            return new B2RecoveryMaintenanceProjection(candidate.Operation, candidate.Scope,
+            return new RecoveryMaintenanceProjection(candidate.Operation, candidate.Scope,
                 pathSafe ? SafeRelativePath(candidate.EvidencePath, evidenceRoot) : "recovery/unsafe",
                 candidate.CanonicalSubject, candidate.OperationId, candidate.Envelope.State,
                 candidate.Envelope.CreatedAt, candidate.Envelope.UpdatedAt,
@@ -510,7 +508,7 @@ internal sealed class B2RecoveryMaintenanceAdapter : IB2RecoveryMaintenanceAdapt
         return views.OrderBy(view => view.EvidencePath, StringComparer.Ordinal).ToArray();
     }
 
-    public RecoveryCleanupDecision EvaluateCleanup(B2RecoveryMaintenanceProjection view, IReadOnlySet<string> referencedRelativePaths)
+    public RecoveryCleanupDecision EvaluateCleanup(RecoveryMaintenanceProjection view, IReadOnlySet<string> referencedRelativePaths)
     {
         ArgumentNullException.ThrowIfNull(view);
         ArgumentNullException.ThrowIfNull(referencedRelativePaths);
@@ -523,14 +521,14 @@ internal sealed class B2RecoveryMaintenanceAdapter : IB2RecoveryMaintenanceAdapt
         return new RecoveryCleanupDecision(true, false, null, path, null);
     }
 
-    private B2RecoveryMaintenanceProjection Blocked(RecoveryBlock block, string scope)
+    private RecoveryMaintenanceProjection Blocked(RecoveryBlock block, string scope)
     {
         if (!string.Equals(block.Scope, scope, StringComparison.Ordinal))
             throw new ArgumentException("Recovery block scope does not match the requested scope.", nameof(scope));
         RecoveryOperation operation = block.Operation ?? RecoveryOperation.Restore;
         string root = _evidenceRoot ?? Path.GetDirectoryName(block.EvidencePath) ?? string.Empty;
         bool pathSafe = IsSafeEvidencePath(block.EvidencePath, root);
-        return new B2RecoveryMaintenanceProjection(operation, scope, pathSafe ? SafeRelativePath(block.EvidencePath, root) : "recovery/unsafe", "unknown", block.OperationId,
+        return new RecoveryMaintenanceProjection(operation, scope, pathSafe ? SafeRelativePath(block.EvidencePath, root) : "recovery/unsafe", "unknown", block.OperationId,
             RecoveryLifecycleState.RecoveryRequired, DateTimeOffset.MinValue, DateTimeOffset.MinValue,
             false, false, false, block.Reason == RecoveryBlockReason.Ambiguous, pathSafe)
         {
@@ -588,32 +586,32 @@ internal sealed class B2RecoveryMaintenanceAdapter : IB2RecoveryMaintenanceAdapt
         MaintenanceContractValidation.RequireSafeText(scope, nameof(scope));
 }
 
-internal sealed class B3CoordinatorMaintenanceAdapter : IB3CoordinatorMaintenanceAdapter
+internal sealed class TransactionMaintenanceAdapter : ITransactionMaintenanceAdapter
 {
-    internal static B3CoordinatorMaintenanceProjection Blocked(RecoveryBlock block, string expectedScope) =>
+    internal static TransactionMaintenanceProjection Blocked(RecoveryBlock block, string expectedScope) =>
         new(expectedScope, block.OperationId, MultiMemoryTransactionState.RecoveryRequired, DateTimeOffset.MinValue,
             DateTimeOffset.MinValue, [], [], [], [], false, false)
         { Protection = RecoveryDiscoveryCoordinator.MapProtection(block.Reason) };
 
-    public B3CoordinatorMaintenanceProjection Project(MultiMemoryTransactionRecord record, string expectedScope)
+    public TransactionMaintenanceProjection Project(MultiMemoryTransactionRecord record, string expectedScope)
     {
         ArgumentNullException.ThrowIfNull(record);
         MaintenanceContractValidation.RequireSafeText(expectedScope, nameof(expectedScope));
         if (!string.Equals(record.Scope, expectedScope, StringComparison.Ordinal))
             throw new ArgumentException("Coordinator record scope does not match the requested scope.", nameof(record));
 
-        var participants = (record.TransactionalParticipants ?? []).Select(new B4ParticipantMaintenanceAdapter().Project).ToArray();
-        var rejected = (record.RejectedTransactionalParticipants ?? []).Select(new B4ParticipantMaintenanceAdapter().ProjectRejected).ToArray();
+        var participants = (record.TransactionalParticipants ?? []).Select(new ParticipantMaintenanceAdapter().Project).ToArray();
+        var rejected = (record.RejectedTransactionalParticipants ?? []).Select(new ParticipantMaintenanceAdapter().ProjectRejected).ToArray();
         bool proofsComplete = record.CompletedParticipants is { Count: > 0 } completions &&
             record.Participants.All(participant => completions.Any(completion => completion.Subject == participant.Subject && completion.OperationId == participant.OperationId && completion.Kind == participant.Kind));
         bool terminal = record.State == MultiMemoryTransactionState.Committed && proofsComplete &&
             participants.All(participant => participant.IsTerminalAndVerified) && rejected.Length == 0;
-        return new B3CoordinatorMaintenanceProjection(record.Scope, record.TransactionId, record.State,
+        return new TransactionMaintenanceProjection(record.Scope, record.TransactionId, record.State,
             record.CreatedAt, record.UpdatedAt, record.Participants.ToArray(),
             (record.CompletedParticipants ?? []).ToArray(), participants, rejected, terminal, true);
     }
 
-    public RecoveryCleanupDecision EvaluateCleanup(B3CoordinatorMaintenanceProjection projection, IReadOnlySet<string> referencedRelativePaths)
+    public RecoveryCleanupDecision EvaluateCleanup(TransactionMaintenanceProjection projection, IReadOnlySet<string> referencedRelativePaths)
     {
         ArgumentNullException.ThrowIfNull(projection);
         ArgumentNullException.ThrowIfNull(referencedRelativePaths);
@@ -625,9 +623,9 @@ internal sealed class B3CoordinatorMaintenanceAdapter : IB3CoordinatorMaintenanc
     }
 }
 
-internal sealed class B4ParticipantMaintenanceAdapter : IB4ParticipantMaintenanceAdapter
+internal sealed class ParticipantMaintenanceAdapter : IParticipantMaintenanceAdapter
 {
-    public B4ParticipantMaintenanceProjection Project(B4ParticipantRecoveryState state)
+    public ParticipantMaintenanceProjection Project(TransactionalParticipantRecoveryState state)
     {
         ArgumentNullException.ThrowIfNull(state);
         bool hasEvidence = !string.IsNullOrWhiteSpace(state.EvidenceReference);
@@ -637,34 +635,34 @@ internal sealed class B4ParticipantMaintenanceAdapter : IB4ParticipantMaintenanc
         MaintenanceProtectionReason? protection = !hasEvidence
             ? MaintenanceProtectionReason.MissingExpectedMember
             : !safe ? MaintenanceProtectionReason.Unsafe : null;
-        return new B4ParticipantMaintenanceProjection(state.TransactionId, state.OperationId, state.Scope, state.Address,
+        return new ParticipantMaintenanceProjection(state.TransactionId, state.OperationId, state.Scope, state.Address,
             state.ParticipantIdentity, state.OrderingKey, state.Kind, state.LifecycleState, state.QuarantineState,
             state.EvidenceReference, state.EvidenceKind, state.EvidenceVersion, state.StateMayHaveChanged,
             state.Ambiguous, terminal, safe) { Protection = protection };
     }
 
-    public B4RejectedParticipantMaintenanceProjection ProjectRejected(B4ParticipantRequestMetadata metadata)
+    public RejectedParticipantMaintenanceProjection ProjectRejected(RejectedParticipantRequestMetadata metadata)
     {
         ArgumentNullException.ThrowIfNull(metadata);
-        return new B4RejectedParticipantMaintenanceProjection(metadata.TransactionId, metadata.OperationId, metadata.Scope,
+        return new RejectedParticipantMaintenanceProjection(metadata.TransactionId, metadata.OperationId, metadata.Scope,
             metadata.Address, metadata.ParticipantIdentity, metadata.OrderingKey, metadata.Kind, metadata.RejectionCode,
             IsSafe(metadata.Address) && IsSafe(metadata.ParticipantIdentity) && IsSafe(metadata.OrderingKey));
     }
 
-    public B4QuarantineMaintenanceProjection ProjectQuarantine(B4ParticipantRecoveryState state)
+    public ParticipantQuarantineProjection ProjectQuarantine(TransactionalParticipantRecoveryState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        return new B4QuarantineMaintenanceProjection(state.TransactionId, state.OperationId, state.Scope, state.Address,
+        return new ParticipantQuarantineProjection(state.TransactionId, state.OperationId, state.Scope, state.Address,
             state.QuarantineState, state.QuarantineReason, IsSafe(state.QuarantineReason));
     }
 
-    public RecoveryCleanupDecision EvaluateCleanup(B4ParticipantMaintenanceProjection projection, IReadOnlySet<string> referencedRelativePaths)
+    public RecoveryCleanupDecision EvaluateCleanup(ParticipantMaintenanceProjection projection, IReadOnlySet<string> referencedRelativePaths)
     {
         ArgumentNullException.ThrowIfNull(projection);
         ArgumentNullException.ThrowIfNull(referencedRelativePaths);
         if (projection.Protection is not null)
             return new(false, true, projection.Protection.Value, string.Empty, null);
-        if (projection.EvidenceReference is null || !B4Validation.SafeReference(projection.EvidenceReference))
+        if (projection.EvidenceReference is null || !TransactionalParticipantValidation.SafeReference(projection.EvidenceReference))
             return new(false, true, MaintenanceProtectionReason.MissingExpectedMember, string.Empty, null);
         string path = projection.EvidenceReference;
         if (!projection.IsPathSafe) return new(false, true, MaintenanceProtectionReason.Unsafe, string.Empty, null);
@@ -675,5 +673,5 @@ internal sealed class B4ParticipantMaintenanceAdapter : IB4ParticipantMaintenanc
         return new(true, false, null, path, null);
     }
 
-    private static bool IsSafe(string? value) => value is null || B4Validation.SafeReference(value);
+    private static bool IsSafe(string? value) => value is null || TransactionalParticipantValidation.SafeReference(value);
 }

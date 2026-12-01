@@ -5,7 +5,7 @@ using Scrinia.Core;
 
 namespace Scrinia.Tests;
 
-public sealed class B5MaintenanceDiscoveryTests
+public sealed class MaintenanceDiscoveryTests
 {
     [Fact]
     public void Opened_evidence_is_rejected_when_the_handle_identity_is_outside_the_checked_root()
@@ -525,7 +525,7 @@ public sealed class B5MaintenanceDiscoveryTests
     }
 
     [Fact]
-    public void B2_projection_uses_shared_verification_accounting_for_terminal_evidence()
+    public void Recovery_projection_uses_shared_verification_accounting_for_terminal_evidence()
     {
         string root = Path.Combine(Path.GetTempPath(), "scrinia-b5-terminal-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "versions"));
@@ -534,14 +534,14 @@ public sealed class B5MaintenanceDiscoveryTests
         try
         {
             var discovery = new RecoveryDiscoveryCoordinator().Discover("local:notes", root, includeCoordinator: false);
-            B2RecoveryMaintenanceProjection projection = new B2RecoveryMaintenanceAdapter(root)
+            RecoveryMaintenanceProjection projection = new RecoveryMaintenanceAdapter(root)
                 .Project(discovery, "local:notes").Single();
 
             projection.IsTerminalAndVerified.Should().BeTrue();
             projection.VerificationOutcome.Should().Be(RecoveryVerificationOutcome.Verified);
             projection.VerificationBytesRead.Should().BeGreaterThan(0);
             projection.VerificationFinalZeroByteRead.Should().BeTrue();
-            new B2RecoveryMaintenanceAdapter(root).EvaluateCleanup(projection, new HashSet<string>())
+            new RecoveryMaintenanceAdapter(root).EvaluateCleanup(projection, new HashSet<string>())
                 .Eligible.Should().BeTrue();
         }
         finally

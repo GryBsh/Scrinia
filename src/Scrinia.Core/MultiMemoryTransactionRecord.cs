@@ -17,8 +17,8 @@ internal sealed record MultiMemoryTransactionRecord
         DateTimeOffset createdAt,
         DateTimeOffset updatedAt,
         IReadOnlyList<MultiMemoryParticipantCompletion>? completedParticipants = null,
-        IReadOnlyList<B4ParticipantRecoveryState>? transactionalParticipants = null,
-        IReadOnlyList<B4ParticipantRequestMetadata>? rejectedTransactionalParticipants = null)
+        IReadOnlyList<TransactionalParticipantRecoveryState>? transactionalParticipants = null,
+        IReadOnlyList<RejectedParticipantRequestMetadata>? rejectedTransactionalParticipants = null)
     {
         Format = RequireText(format, nameof(format));
         Version = version;
@@ -57,9 +57,9 @@ internal sealed record MultiMemoryTransactionRecord
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<MultiMemoryParticipantCompletion>? CompletedParticipants { get; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<B4ParticipantRecoveryState>? TransactionalParticipants { get; }
+    public IReadOnlyList<TransactionalParticipantRecoveryState>? TransactionalParticipants { get; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<B4ParticipantRequestMetadata>? RejectedTransactionalParticipants { get; }
+    public IReadOnlyList<RejectedParticipantRequestMetadata>? RejectedTransactionalParticipants { get; }
     public DateTimeOffset CreatedAt { get; }
     public DateTimeOffset UpdatedAt { get; }
 
@@ -100,10 +100,10 @@ internal sealed record MultiMemoryParticipantCompletion
 [JsonSerializable(typeof(MultiMemoryTransactionState))]
 [JsonSerializable(typeof(MultiMemoryParticipantManifest[]))]
 [JsonSerializable(typeof(MultiMemoryParticipantCompletion[]))]
-[JsonSerializable(typeof(B4ParticipantRecoveryState))]
-[JsonSerializable(typeof(B4ParticipantRecoveryState[]))]
-[JsonSerializable(typeof(B4ParticipantRequestMetadata))]
-[JsonSerializable(typeof(B4ParticipantRequestMetadata[]))]
+[JsonSerializable(typeof(TransactionalParticipantRecoveryState))]
+[JsonSerializable(typeof(TransactionalParticipantRecoveryState[]))]
+[JsonSerializable(typeof(RejectedParticipantRequestMetadata))]
+[JsonSerializable(typeof(RejectedParticipantRequestMetadata[]))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(TransactionalParticipantLifecycleState))]
@@ -218,11 +218,11 @@ internal static class MultiMemoryTransactionRecordCodec
     }
 
     internal static MultiMemoryTransactionRecord WithTransactionalParticipant(
-        MultiMemoryTransactionRecord record, B4ParticipantRecoveryState participant, DateTimeOffset updatedAt)
+        MultiMemoryTransactionRecord record, TransactionalParticipantRecoveryState participant, DateTimeOffset updatedAt)
     {
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(participant);
-        var participants = (record.TransactionalParticipants ?? Array.Empty<B4ParticipantRecoveryState>()).ToArray();
+        var participants = (record.TransactionalParticipants ?? Array.Empty<TransactionalParticipantRecoveryState>()).ToArray();
         int index = Array.FindIndex(participants, item => item.ParticipantIdentity == participant.ParticipantIdentity);
         if (index < 0) throw new ArgumentException("Participant is not part of the record.", nameof(participant));
         participants[index] = participant;
@@ -232,7 +232,7 @@ internal static class MultiMemoryTransactionRecordCodec
     }
 
     internal static MultiMemoryTransactionRecord WithTransactionalParticipants(
-        MultiMemoryTransactionRecord record, IReadOnlyList<B4ParticipantRecoveryState> participants, DateTimeOffset updatedAt) =>
+        MultiMemoryTransactionRecord record, IReadOnlyList<TransactionalParticipantRecoveryState> participants, DateTimeOffset updatedAt) =>
         new(record.Format, record.Version, record.TransactionId, record.Scope, record.State,
             record.Participants, record.CreatedAt, updatedAt, record.CompletedParticipants, participants,
             record.RejectedTransactionalParticipants);
@@ -370,7 +370,7 @@ internal static class MultiMemoryTransactionRecordCodec
         var identities = new HashSet<string>(StringComparer.Ordinal);
         var orderingKeys = new HashSet<string>(StringComparer.Ordinal);
         string? previousOrderingKey = null;
-        foreach (var participant in record.TransactionalParticipants ?? Array.Empty<B4ParticipantRecoveryState>())
+        foreach (var participant in record.TransactionalParticipants ?? Array.Empty<TransactionalParticipantRecoveryState>())
         {
             if (!identities.Add(participant.ParticipantIdentity) || !orderingKeys.Add(participant.OrderingKey) ||
                 previousOrderingKey is not null && string.CompareOrdinal(previousOrderingKey, participant.OrderingKey) >= 0 ||
@@ -380,7 +380,7 @@ internal static class MultiMemoryTransactionRecordCodec
             previousOrderingKey = participant.OrderingKey;
         }
         previousOrderingKey = null;
-        foreach (var participant in record.RejectedTransactionalParticipants ?? Array.Empty<B4ParticipantRequestMetadata>())
+        foreach (var participant in record.RejectedTransactionalParticipants ?? Array.Empty<RejectedParticipantRequestMetadata>())
         {
             if (!identities.Add(participant.ParticipantIdentity) || !orderingKeys.Add(participant.OrderingKey) ||
                 previousOrderingKey is not null && string.CompareOrdinal(previousOrderingKey, participant.OrderingKey) >= 0 ||
@@ -399,8 +399,8 @@ internal static class MultiMemoryTransactionRecordCodec
         left.Count == right.Count && left.Zip(right).All(pair => pair.First.Subject == pair.Second.Subject &&
             pair.First.OperationId == pair.Second.OperationId && pair.First.Kind == pair.Second.Kind);
 
-    private static bool SameAdmittedSnapshots(IReadOnlyList<B4ParticipantRecoveryState>? left,
-        IReadOnlyList<B4ParticipantRecoveryState>? right)
+    private static bool SameAdmittedSnapshots(IReadOnlyList<TransactionalParticipantRecoveryState>? left,
+        IReadOnlyList<TransactionalParticipantRecoveryState>? right)
     {
         if (left is null || right is null) return left is null && right is null;
         return left.Count == right.Count && left.Zip(right).All(pair =>
@@ -412,8 +412,8 @@ internal static class MultiMemoryTransactionRecordCodec
             SameDictionary(pair.First.Payload, pair.Second.Payload) && SameDictionary(pair.First.Metadata, pair.Second.Metadata));
     }
 
-    private static bool SameRejectedSnapshots(IReadOnlyList<B4ParticipantRequestMetadata>? left,
-        IReadOnlyList<B4ParticipantRequestMetadata>? right)
+    private static bool SameRejectedSnapshots(IReadOnlyList<RejectedParticipantRequestMetadata>? left,
+        IReadOnlyList<RejectedParticipantRequestMetadata>? right)
     {
         if (left is null || right is null) return left is null && right is null;
         return left.Count == right.Count && left.Zip(right).All(pair =>

@@ -7,17 +7,17 @@ namespace Scrinia.Tests;
 public sealed class MaintenanceRecoveryCandidateTests
 {
     [Fact]
-    public void B4MaintenanceProjectionRetainsQuarantineAndRefusesCleanup()
+    public void ParticipantMaintenanceProjectionRetainsQuarantineAndRefusesCleanup()
     {
-        var state = new B4ParticipantRecoveryState(
+        var state = new TransactionalParticipantRecoveryState(
             "transaction", "operation", "local", "/notes/item", "participant", 1, "participant-1", "kind",
             ["rollback"], new Dictionary<string, string>(), new Dictionary<string, string>(),
             TransactionalParticipantLifecycleState.Ambiguous, "handle", "v1", 0, 0, true, true,
             TransactionalFailureCode.UnknownTransient, "evidence", "journal", "v1",
             TransactionalQuarantineState.Quarantined, "recovery-mismatch");
 
-        var projection = new B4ParticipantMaintenanceAdapter().Project(state);
-        RecoveryCleanupDecision decision = new B4ParticipantMaintenanceAdapter().EvaluateCleanup(projection,
+        var projection = new ParticipantMaintenanceAdapter().Project(state);
+        RecoveryCleanupDecision decision = new ParticipantMaintenanceAdapter().EvaluateCleanup(projection,
             new HashSet<string>(StringComparer.Ordinal));
 
         projection.IsTerminalAndVerified.Should().BeFalse();
@@ -26,16 +26,16 @@ public sealed class MaintenanceRecoveryCandidateTests
     }
 
     [Fact]
-    public void B4MissingEvidenceReferenceCannotAuthorizeCleanup()
+    public void ParticipantWithMissingEvidenceReferenceCannotAuthorizeCleanup()
     {
-        var state = new B4ParticipantRecoveryState(
+        var state = new TransactionalParticipantRecoveryState(
             "transaction", "operation", "local", "/notes/item", "participant", 1, "participant-1", "kind",
             ["rollback"], new Dictionary<string, string>(), new Dictionary<string, string>(),
             TransactionalParticipantLifecycleState.RolledBack, "handle", "v1", 0, 0, false, false,
             null, null, null, null, TransactionalQuarantineState.None, null);
 
-        RecoveryCleanupDecision decision = new B4ParticipantMaintenanceAdapter().EvaluateCleanup(
-            new B4ParticipantMaintenanceAdapter().Project(state), new HashSet<string>(StringComparer.Ordinal));
+        RecoveryCleanupDecision decision = new ParticipantMaintenanceAdapter().EvaluateCleanup(
+            new ParticipantMaintenanceAdapter().Project(state), new HashSet<string>(StringComparer.Ordinal));
 
         decision.Eligible.Should().BeFalse();
         decision.Protection.Should().Be(MaintenanceProtectionReason.MissingExpectedMember);
@@ -53,10 +53,10 @@ public sealed class MaintenanceRecoveryCandidateTests
         RecoveryBlockReason reason = Enum.Parse<RecoveryBlockReason>(reasonName);
         MaintenanceProtectionReason expected = Enum.Parse<MaintenanceProtectionReason>(expectedName);
         var block = new RecoveryBlock("local", "evidence", RecoveryOperation.Restore, "operation", reason, "detail");
-        var projection = new B2RecoveryMaintenanceAdapter()
+        var projection = new RecoveryMaintenanceAdapter()
             .Project(new RecoveryDiscoveryResult([], block), "local").Single();
 
-        RecoveryCleanupDecision decision = new B2RecoveryMaintenanceAdapter().EvaluateCleanup(
+        RecoveryCleanupDecision decision = new RecoveryMaintenanceAdapter().EvaluateCleanup(
             projection, new HashSet<string>(StringComparer.Ordinal));
 
         decision.Protection.Should().Be(expected);

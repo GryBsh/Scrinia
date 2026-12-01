@@ -432,9 +432,9 @@ public sealed class MaintenancePlannerTests
 
         source.Should().Contain("MaintenancePolicy");
         source.Should().Contain("IRecoveryEvidenceVerifier");
-        source.Should().Contain("B2RecoveryMaintenanceProjection");
-        source.Should().Contain("B3CoordinatorMaintenanceProjection");
-        source.Should().Contain("B4ParticipantMaintenanceProjection");
+        source.Should().Contain("RecoveryMaintenanceProjection");
+        source.Should().Contain("TransactionMaintenanceProjection");
+        source.Should().Contain("ParticipantMaintenanceProjection");
         source.Should().Contain("PathContainment");
         source.Should().Contain("ValidateJournalBoundaryProof");
     }

@@ -1,4 +1,5 @@
 using FluentAssertions;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Scrinia.Core;
 using Scrinia.Core.Models;
@@ -7,6 +8,37 @@ namespace Scrinia.Tests;
 
 public sealed class MultiMemoryTransactionRecoveryTests
 {
+    [Fact]
+    public async Task TransactionJournal_PreRenameFixtureRoundTripsAndRecovers()
+    {
+        const string scope = "local:notes";
+        using var store = CreateStore();
+        string directory = store.GetStoreDirForScope(scope);
+        Directory.CreateDirectory(directory);
+        string journalPath = MultiMemoryTransactionRecordCodec.GetPath(directory);
+        Path.GetFileName(journalPath).Should().Be(".multi-memory-transaction.json");
+        byte[] fixture = await File.ReadAllBytesAsync(ParticipantJournalFixturePath());
+
+        await File.WriteAllBytesAsync(journalPath, fixture);
+        var record = MultiMemoryTransactionRecordCodec.Read(directory, scope);
+
+        record.Format.Should().Be("scrinia.multi-memory-transaction");
+        record.Version.Should().Be(1);
+        record.State.Should().Be(MultiMemoryTransactionState.Prepared);
+        record.TransactionalParticipants.Should().ContainSingle().Which.ParticipantIdentity.Should().Be("prepared-plugin");
+        record.RejectedTransactionalParticipants.Should().ContainSingle().Which.ParticipantIdentity.Should().Be("rejected-plugin");
+        MultiMemoryTransactionRecordCodec.Serialize(record).Should().Equal(fixture);
+
+        // Recovery requires matching evidence for the ordinary memory participant.
+        Action recover = () => store.LoadIndex(scope);
+        var refusal = recover.Should().Throw<RestoreRecoveryException>().Which;
+        refusal.JournalPath.Should().Be(journalPath);
+        refusal.DiscoveryBlock.Should().NotBeNull();
+        refusal.DiscoveryBlock!.Reason.Should().Be(RecoveryBlockReason.Ambiguous);
+        refusal.DiscoveryBlock.OperationId.Should().Be("tx-fixture-v1");
+        (await File.ReadAllBytesAsync(journalPath)).Should().Equal(fixture);
+    }
+
     [Fact]
     public async Task RecoverAsync_MalformedRecordIsRetainedAndTyped()
     {
@@ -205,6 +237,9 @@ public sealed class MultiMemoryTransactionRecoveryTests
         new(Path.Combine(Path.GetTempPath(), "scrinia-b3-recovery-" + Guid.NewGuid().ToString("N")));
 
     private static FileMemoryStore CreateStore(string root) => new(root);
+
+    private static string ParticipantJournalFixturePath([CallerFilePath] string sourcePath = "") =>
+        Path.Combine(Path.GetDirectoryName(sourcePath)!, "Fixtures", "persistence", "transaction-participants-v1.json");
 
     private sealed class RecoveryTestAdapter : IMultiMemoryParticipantAdapter
     {

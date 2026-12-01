@@ -35,7 +35,7 @@ internal sealed class TransactionalParticipantAdapterFactory : IMultiMemoryParti
         return Task.FromResult<IMultiMemoryParticipantAdapter>(new TransactionalParticipantAdapter(participant, request));
     }
 
-    public Task<IMultiMemoryParticipantAdapter> RehydrateAsync(B4ParticipantRehydrationRequest request, CancellationToken cancellationToken)
+    public Task<IMultiMemoryParticipantAdapter> RehydrateAsync(TransactionalParticipantRehydrationRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(request);

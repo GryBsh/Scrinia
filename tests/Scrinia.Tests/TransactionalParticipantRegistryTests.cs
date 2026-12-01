@@ -18,14 +18,14 @@ public sealed class TransactionalParticipantRegistryTests
         var lifecycleState = (TransactionalParticipantLifecycleState)lifecycleStateValue;
         var participant = new TestParticipant();
         var factory = new TransactionalParticipantAdapterFactory([participant]);
-        var state = new B4ParticipantRecoveryState("tx-1", "op-1", "local-topic:notes", "/notes/b",
+        var state = new TransactionalParticipantRecoveryState("tx-1", "op-1", "local-topic:notes", "/notes/b",
             "participant", 1, "participant-key", "memory", ["alpha"],
             new Dictionary<string, string> { ["body"] = "value" },
             new Dictionary<string, string> { ["source"] = "test" }, lifecycleState, null, null, 1, 10,
             true, ambiguous, Scrinia.Core.TransactionalFailureCode.UnknownTransient, "evidence/1", "journal", "v1",
             ambiguous ? TransactionalQuarantineState.Quarantined : TransactionalQuarantineState.None,
             ambiguous ? "ambiguous participant state" : null);
-        var request = new B4ParticipantRehydrationRequest(state,
+        var request = new TransactionalParticipantRehydrationRequest(state,
             new MultiMemoryParticipantManifest("/notes/b", "op-1", "memory"), ["alpha"]);
 
         var adapter = await factory.RehydrateAsync(request, CancellationToken.None);

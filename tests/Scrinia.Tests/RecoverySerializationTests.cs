@@ -10,7 +10,7 @@ using Xunit;
 namespace Scrinia.Tests;
 
 /// <summary>
-/// B2 serialization lane. Every durable recovery DTO round-trips through its source-generated
+/// Every durable recovery DTO round-trips through its source-generated
 /// <c>JsonTypeInfo</c> and unsupported or malformed wire values fail closed with a typed failure —
 /// never a reflection fallback or a swallowed exception.
 /// </summary>
