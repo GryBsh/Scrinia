@@ -69,6 +69,56 @@ public sealed class ReservedAppendIntegrityTests
             .Should().BeFalse();
     }
 
+    [SkippableFact]
+    public async Task CleanCaseDistinctMarkdownRecallSelectsOnlyTheExactBody()
+    {
+        using var isolation = new TestHelpers.StoreScope();
+        using var root = Scrinia.TestDoubles.CaseSensitiveDirectory.TryCreate("scrinia-case-persona-clean");
+        Skip.If(root is null, "This host cannot provide a case-sensitive test directory.");
+        using var store = new FileMemoryStore(root!.Path);
+        MemoryStoreContext.Current = store;
+        LegacyPersonaFixture.SeedMarkdown(root.Path, "Profile", "mixed case");
+        LegacyPersonaFixture.SeedMarkdown(root.Path, "PROFILE", "upper case");
+        var before = LegacyPersonaFixture.Snapshot(root.Path);
+        var tools = new ScriniaMcpTools();
+        ResponseParser.Parse(await tools.MemoryRecall("/agent/Profile")).Content.Should().Be("mixed case");
+        ResponseParser.Parse(await tools.MemoryRecall("/agent/PROFILE")).Content.Should().Be("upper case");
+        LegacyPersonaFixture.Snapshot(root.Path).Should().BeEquivalentTo(before);
+    }
+
+    [SkippableTheory]
+    [InlineData("profile", LegacyPersonaInventory.Conflict)]
+    [InlineData("PROFILE", ErrorCodes.RecoveryRequired)]
+    [InlineData("Profile", ErrorCodes.RecoveryRequired)]
+    public async Task CaseDistinctMarkdownRecallCannotReplayAnotherCarriersPreparedJournal(string requested, string expectedError)
+    {
+        using var isolation = new TestHelpers.StoreScope();
+        using var root = Scrinia.TestDoubles.CaseSensitiveDirectory.TryCreate("scrinia-case-persona-recovery");
+        Skip.If(root is null, "This host cannot provide a case-sensitive test directory.");
+        using var store = new FileMemoryStore(root!.Path);
+        MemoryStoreContext.Current = store;
+        LegacyPersonaFixture.SeedMarkdown(root.Path, "PROFILE", "other physical body", """{"other":true}""");
+        string directory = PathRouter.ToFileEntityDir("agent", root.Path);
+        string preparedBody = Path.Combine(directory, "Profile.md");
+        File.Exists(preparedBody).Should().BeFalse();
+        var coordinator = new FileEntityTransactionCoordinator(root.Path);
+        coordinator.FailOnceAt(FileEntityFaultPoint.VerificationRead);
+        coordinator.FailOnceAt(FileEntityFaultPoint.RollbackWrite);
+        try
+        {
+            var prepared = await PublishLegacyPair(root.Path, preparedBody, "archived source", "uncommitted body");
+            prepared.Outcome.Should().Be(WholeMemoryOutcome.RecoveryRequired);
+            File.Exists(preparedBody).Should().BeTrue();
+            var before = LegacyPersonaFixture.Snapshot(root.Path);
+
+            var response = ResponseParser.Parse(await new ScriniaMcpTools().MemoryRecall("/agent/" + requested));
+
+            response.ErrorCode.Should().Be(expectedError);
+            LegacyPersonaFixture.Snapshot(root.Path).Should().BeEquivalentTo(before);
+        }
+        finally { B0FaultSeam.ClearFaults(); }
+    }
+
     [Theory]
     [InlineData("malformed")]
     [InlineData("forward")]

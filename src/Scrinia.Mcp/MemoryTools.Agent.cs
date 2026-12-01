@@ -61,20 +61,32 @@ public sealed partial class ScriniaMcpTools
             string lockPath = Path.Combine(directory, ".lock");
             if (!PathContainment.IsWithin(directory, lockPath)) throw new ScopeContainmentException("agent");
             using var entityLock = FileLock.AcquireExclusive(lockPath, TimeSpan.FromSeconds(5), cancellationToken);
-            var pending = new FileEntityTransactionCoordinator(store.WorkspaceRoot)
-                .RecoverPendingEvidence(directory, "agent", subject, cancellationToken);
-            if (pending is not null) return FileEntityFailureResponse(pending, $"agent/{subject}");
-
-            // A prepared transaction can restore an absent Markdown predecessor.
-            // Recheck the physical representations before choosing which body to read.
             matches = FindMatches();
-            var markdown = matches.Where(member => member.IsMarkdown && File.Exists(member.BodyPath)).ToArray();
-            if (markdown.Length > 0)
+            var markdown = matches.Where(member => member.IsMarkdown).ToArray();
+            var bodies = markdown.Where(member => File.Exists(member.BodyPath)).ToArray();
+            if (bodies.Length > 0)
             {
-                var selected = SelectBody(markdown);
+                var selected = SelectBody(bodies);
                 if (selected is null) return PersonaConflict();
-                _ = ReadSidecarMeta(selected.BodyPath, ScriniaMcpJsonContext.Default.AgentFileMeta);
-                return Loaded(selected, await File.ReadAllTextAsync(selected.BodyPath, cancellationToken));
+
+                // Journal names match case-insensitively. Distinct physical spellings
+                // require inspection only, even when the caller named one body exactly.
+                var coordinator = new FileEntityTransactionCoordinator(store.WorkspaceRoot);
+                var pending = markdown.Length > 1
+                    ? coordinator.InspectPendingEvidenceUnderLock(directory, "agent", subject, cancellationToken)
+                    : coordinator.RecoverPendingEvidence(directory, "agent", subject, cancellationToken);
+                if (pending is not null) return FileEntityFailureResponse(pending, $"agent/{subject}");
+
+                // A prepared rollback can restore an absent Markdown predecessor.
+                matches = FindMatches();
+                var recovered = matches.Where(member => member.IsMarkdown && File.Exists(member.BodyPath)).ToArray();
+                if (recovered.Length > 0)
+                {
+                    selected = SelectBody(recovered);
+                    if (selected is null) return PersonaConflict();
+                    _ = ReadSidecarMeta(selected.BodyPath, ScriniaMcpJsonContext.Default.AgentFileMeta);
+                    return Loaded(selected, await File.ReadAllTextAsync(selected.BodyPath, cancellationToken));
+                }
             }
         }
 

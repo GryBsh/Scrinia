@@ -184,6 +184,9 @@ the CLI, use `scri show /agent/name` to read a record.
 - Local access covers existing Markdown, current-layout NMP/2, and supported pre-v3 NMP/2 records
   in place. When a single Markdown body shares an address with NMP/2, recall prefers Markdown and
   warns of the overlap. Deletion of a colliding address returns `LEGACY_PERSONA_CONFLICT`.
+- When Markdown filenames differ only by case, recall requires an exact spelling. A matching
+  pending journal blocks even an exact read because journal matching is case-insensitive. Keep
+  the files and recovery evidence together when backing up the workspace.
 - `forget` can delete an unambiguous current-layout Markdown or NMP/2 record. For a record found
   only in a pre-v3 layout, it returns `NOT_SUPPORTED`. Back up the complete workspace before
   resolving an old layout or collision manually.

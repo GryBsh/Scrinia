@@ -379,8 +379,12 @@ internal sealed class FileEntityTransactionCoordinator : IFileEntityTransactionC
         catch (DirectoryNotFoundException) { return null; }
         catch (FileNotFoundException) { return null; }
         using var entityLock = FileLock.AcquireShared(Path.Combine(directory, ".lock"), TimeSpan.FromSeconds(5), cancellationToken);
-        return CheckPendingEvidence(directory, entityKind, entityName, replay: false, cancellationToken);
+        return InspectPendingEvidenceUnderLock(directory, entityKind, entityName, cancellationToken);
     }
+
+    internal FileEntityMutationResult? InspectPendingEvidenceUnderLock(string directory, string entityKind,
+        string entityName, CancellationToken cancellationToken) =>
+        CheckPendingEvidence(directory, entityKind, entityName, replay: false, cancellationToken);
 
     internal FileEntityMutationResult? RecoverPendingEvidence(string directory, string entityKind, string entityName,
         CancellationToken cancellationToken) =>
