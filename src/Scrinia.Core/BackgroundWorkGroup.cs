@@ -28,6 +28,8 @@ internal sealed class BackgroundWorkGroup
     private Task? _terminalCancellation;
     private bool _terminalQuiescent;
 
+    private enum FlushResult { Clean, PendingAtCancellation }
+
     private sealed class Registration(BackgroundWorkGroup owner, IBackgroundWorkParticipant participant) : IBackgroundWorkRegistration
     {
         private IBackgroundWorkParticipant? _participant = participant;
@@ -273,8 +275,8 @@ internal sealed class BackgroundWorkGroup
     private async Task<bool> DrainCoreAsync(TimeSpan timeout)
     {
         var scheduled = new HashSet<Registration>();
-        var completed = new HashSet<Registration>();
-        if (await WaitForEmptyAsync(timeout, scheduled, completed).ConfigureAwait(false))
+        var results = new Dictionary<Registration, FlushResult>();
+        if (await WaitForEmptyAsync(timeout, scheduled, results).ConfigureAwait(false))
             return true;
 
         Task cancellation;
@@ -298,7 +300,7 @@ internal sealed class BackgroundWorkGroup
         }
 
         await cancellation.ConfigureAwait(false);
-        await WaitForEmptyAsync(TimeSpan.FromSeconds(2), scheduled, completed).ConfigureAwait(false);
+        await WaitForEmptyAsync(TimeSpan.FromSeconds(2), scheduled, results).ConfigureAwait(false);
         return false;
     }
 
@@ -323,13 +325,13 @@ internal sealed class BackgroundWorkGroup
     private async Task<bool> WaitForEmptyAsync(
         TimeSpan budget,
         HashSet<Registration> scheduled,
-        HashSet<Registration> completed,
+        Dictionary<Registration, FlushResult> results,
         bool terminal = false)
     {
         long deadline = Environment.TickCount64 + (long)budget.TotalMilliseconds;
         while (true)
         {
-            if (ScheduleParticipantsAndCheckForQuiescence(scheduled, completed, terminal)) return true;
+            if (ScheduleParticipantsAndCheckForQuiescence(scheduled, results, terminal)) return true;
             if (!terminal && Environment.TickCount64 >= deadline) return false;
             await Task.Delay(10, CancellationToken.None).ConfigureAwait(false);
         }
@@ -337,7 +339,7 @@ internal sealed class BackgroundWorkGroup
 
     private bool ScheduleParticipantsAndCheckForQuiescence(
         HashSet<Registration> scheduled,
-        HashSet<Registration> completed,
+        Dictionary<Registration, FlushResult> results,
         bool terminal)
     {
         Registration[] registrations;
@@ -345,14 +347,13 @@ internal sealed class BackgroundWorkGroup
         lock (_gate)
         {
             if (_terminalQuiescent) return true;
-            bool retryPending = !terminal || !_shutdown.IsCancellationRequested;
             registrations = _participants
                 .Where(registration => (!terminal || registration.ActiveFlushes == 0)
                     && !registration.IsDisposed
                     && registration.TryGetParticipant(out var participant)
                     && !participant.IsDisposed)
-                .Where(registration => !completed.Contains(registration)
-                    || retryPending && registration.TryGetParticipant(out var participant)
+                .Where(registration => !results.TryGetValue(registration, out var result)
+                    || result == FlushResult.Clean && registration.TryGetParticipant(out var participant)
                         && participant.HasPendingWork)
                 .Where(scheduled.Add)
                 .ToArray();
@@ -375,7 +376,7 @@ internal sealed class BackgroundWorkGroup
         }
 
         foreach (var registration in registrations)
-            StartParticipantFlush(registration, scheduled, completed, terminal, shutdownToken);
+            StartParticipantFlush(registration, scheduled, results, terminal, shutdownToken);
 
         return false;
     }
@@ -407,7 +408,7 @@ internal sealed class BackgroundWorkGroup
     private void StartParticipantFlush(
         Registration registration,
         HashSet<Registration> scheduled,
-        HashSet<Registration> completed,
+        Dictionary<Registration, FlushResult> results,
         bool terminal,
         CancellationToken shutdownToken)
     {
@@ -416,12 +417,16 @@ internal sealed class BackgroundWorkGroup
                 : Task.CompletedTask,
             "participant flush", shutdownToken, () =>
             {
-                // A terminal pass records each attempt. It may retry pending writes while its
-                // token is live. Cancellation leaves dirty data with the participant.
                 registration.ActiveFlushes--;
                 scheduled.Remove(registration);
-                if (terminal || registration.TryGetParticipant(out var participant) && !participant.HasPendingWork)
-                    completed.Add(registration);
+                if (!registration.TryGetParticipant(out var participant)) return;
+
+                // A clean flush can acquire fresh work from an admitted worker, even after
+                // cancellation. Only suppress retries of data left pending at cancellation.
+                if (!participant.HasPendingWork)
+                    results[registration] = FlushResult.Clean;
+                else if (terminal && shutdownToken.IsCancellationRequested)
+                    results[registration] = FlushResult.PendingAtCancellation;
             });
     }
 }

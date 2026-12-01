@@ -223,7 +223,7 @@ public sealed class BackgroundWorkGroupTests
             firstStarted.TrySetResult();
             await release.Task;
             ct.ThrowIfCancellationRequested();
-        }, hasPendingWork: true);
+        }, hasPendingWork: () => true);
         using var registration = group.Register(participant);
         try
         {
@@ -243,6 +243,56 @@ public sealed class BackgroundWorkGroupTests
         finally
         {
             release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task TerminalCancellation_FlushesNewWorkQueuedAfterParticipantReturnsClean()
+    {
+        var group = new BackgroundWorkGroup();
+        var workerStarted = Barrier();
+        var queueNewWork = Barrier();
+        var firstFlushed = Barrier();
+        var secondFlushed = Barrier();
+        int pending = 1;
+        int attempts = 0;
+        using var registration = group.Register(new Participant(_ =>
+        {
+            Volatile.Write(ref pending, 0);
+            if (Interlocked.Increment(ref attempts) == 1)
+                firstFlushed.SetResult();
+            else
+                secondFlushed.TrySetResult();
+            return Task.CompletedTask;
+        }, () => Volatile.Read(ref pending) != 0));
+        group.Fire(async _ =>
+        {
+            workerStarted.SetResult();
+            await queueNewWork.Task;
+            Volatile.Write(ref pending, 1);
+            await secondFlushed.Task;
+        }, "queue and await a fresh participant flush");
+
+        try
+        {
+            await workerStarted.Task.WaitAsync(Deadline);
+            var result = await group.CompleteAsync(TimeSpan.Zero, TimeSpan.Zero).WaitAsync(Deadline);
+            Assert.False(result.Completed);
+            await firstFlushed.Task.WaitAsync(Deadline);
+            using var deadline = new CancellationTokenSource(Deadline);
+            while (group.InFlightCount != 1)
+                await Task.Delay(1, deadline.Token);
+            Assert.False(result.Completion.IsCompleted);
+            queueNewWork.SetResult();
+
+            await result.Completion.WaitAsync(Deadline);
+            Assert.Equal(2, Volatile.Read(ref attempts));
+            Assert.Equal(0, Volatile.Read(ref pending));
+        }
+        finally
+        {
+            queueNewWork.TrySetResult();
+            secondFlushed.TrySetResult();
         }
     }
 
@@ -394,10 +444,10 @@ public sealed class BackgroundWorkGroupTests
         Assert.False(store.HasDirtyFactCache);
     }
 
-    private sealed class Participant(Func<CancellationToken, Task> flush, bool hasPendingWork = false) : IBackgroundWorkParticipant
+    private sealed class Participant(Func<CancellationToken, Task> flush, Func<bool>? hasPendingWork = null) : IBackgroundWorkParticipant
     {
         public bool IsDisposed => false;
-        public bool HasPendingWork => hasPendingWork;
+        public bool HasPendingWork => hasPendingWork?.Invoke() ?? false;
         public Task FlushAsync(CancellationToken ct) => flush(ct);
     }
 }
