@@ -76,11 +76,21 @@ public sealed class EmbeddingConfigurationIntegrationTests
             ("MaxRetries", retries.ToString(CultureInfo.InvariantCulture)),
             ("RetryBaseDelayMs", "1"));
         Assert.Equal(endpoint.Url, options.OpenAiBaseUrl);
-        using var provider = CreateProvider(options, store.WorkspaceDir);
-        Assert.IsType<OpenAiEmbeddingProvider>(provider);
+        var previousProxy = HttpClient.DefaultProxy;
+        try
+        {
+            // Keep this request on loopback even when the runner configures an HTTP proxy.
+            HttpClient.DefaultProxy = new WebProxy();
+            using var provider = CreateProvider(options, store.WorkspaceDir);
+            Assert.IsType<OpenAiEmbeddingProvider>(provider);
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        Assert.Null(await provider.EmbedAsync("retry-test", timeout.Token));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Assert.Null(await provider.EmbedAsync("retry-test", timeout.Token));
+        }
+        finally
+        {
+            HttpClient.DefaultProxy = previousProxy;
+        }
 
         Assert.Equal(expectedAttempts, endpoint.RequestCount);
         Assert.Equal(retries, options.MaxRetries);
