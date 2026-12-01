@@ -96,6 +96,54 @@ public sealed class SharedPersonaCompatibilityTests
         LegacyPersonaFixture.Snapshot(fixture.BaseRoot).Should().BeEquivalentTo(before);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HiddenHistoricalPersona_RemainsPrivateAndProtectsCurrentPeerFromForget(bool markdown)
+    {
+        using var fixture = new SharedOperationFixture();
+        string directory = Directory.CreateDirectory(Path.Combine(fixture.BaseRoot, ".scrinia", "topics", "agent")).FullName;
+        File.WriteAllText(Path.Combine(directory, "old.nmp2"), Scrinia.Core.Encoding.Nmp2ChunkedEncoder.Encode("hidden historical note"));
+        var hiddenOnly = fixture.Restart();
+        (await hiddenOnly.List("team")).Should().Contain("total: 0");
+        (await hiddenOnly.Search("historical", "team")).Should().NotContain("/agent/old");
+        (await hiddenOnly.Recall("team", "/agent/old")).Should().Contain("SHARED_ENTRY_NOT_FOUND");
+        (await hiddenOnly.Forget("team", "/agent/old")).Should().Contain("SHARED_ENTRY_NOT_FOUND");
+        if (markdown) LegacyPersonaFixture.SeedMarkdown(fixture.BaseRoot, "old", "visible original");
+        else await SeedNmp(fixture.BaseRoot, ValidMetadata);
+        var tools = fixture.Restart();
+        (await tools.List("team")).Should().Contain("total: 1").And.NotContain("topics/agent");
+        var before = LegacyPersonaFixture.Snapshot(fixture.BaseRoot);
+        (await tools.Forget("team", "/agent/old")).Should().Contain("LEGACY_PERSONA_CONFLICT")
+            .And.Contain("mutation: none").And.NotContain("hidden historical note").And.NotContain("topics/agent");
+        LegacyPersonaFixture.Snapshot(fixture.BaseRoot).Should().BeEquivalentTo(before);
+    }
+
+    [Theory]
+    [InlineData("corrupt")]
+    [InlineData("old")]
+    [InlineData("other")]
+    public async Task CachedSharedForget_RechecksMarkdownEvidenceBeforeDeletingNmp(string subject)
+    {
+        using var fixture = new SharedOperationFixture();
+        await SeedNmp(fixture.BaseRoot, ValidMetadata);
+        var tools = fixture.Restart();
+        (await tools.Recall("team", "/agent/old")).Should().Contain("nmp body");
+        string evidence = LegacyPersonaFixture.SeedMarkdownRecovery(fixture.BaseRoot, subject);
+        var before = LegacyPersonaFixture.Snapshot(fixture.BaseRoot);
+        var result = await tools.Forget("team", "/agent/old");
+        if (subject == "other")
+        {
+            result.Should().Contain("mutation: applied");
+            File.ReadAllBytes(evidence).Should().Equal(before["agent/" + Path.GetFileName(evidence)]);
+        }
+        else
+        {
+            result.Should().Contain("SHARED_BASE_UNAVAILABLE").And.Contain("mutation: none");
+            LegacyPersonaFixture.Snapshot(fixture.BaseRoot).Should().BeEquivalentTo(before);
+        }
+    }
+
     private static async Task SeedNmp(string root, string? metadata)
     {
         using var store = FileMemoryStore.CreateShared(root);

@@ -135,6 +135,18 @@ internal static class SharedMemoryOperations
         if (existing is not null && existing.Availability == SharedDurableAvailability.ReadOnly &&
             (operation != "forget" || existing.IsFileEntity))
             throw new SharedOperationException("SHARED_FORMAT_READ_ONLY");
+        // Pre-v3 carriers are private to local reads. A visible persona still cannot be
+        // deleted when a hidden historical peer makes the logical address ambiguous.
+        if (personaDeletion && LegacyPersonaInventory.Enumerate(runtime.Store, lease.Admission, ct)
+            .Any(member => member.IsHistorical && member.Address.Value.Equals(address.Value, StringComparison.OrdinalIgnoreCase)))
+            throw new SharedOperationException(LegacyPersonaInventory.Conflict);
+        if (personaDeletion && existing is { IsFileEntity: false })
+        {
+            string directory = PathRouter.ToFileEntityDir("agent", runtime.RegisteredRoot);
+            var pending = new FileEntityTransactionCoordinator(runtime.RegisteredRoot).InspectPendingEvidence(
+                lease.Admission, directory, "agent", Path.GetFileNameWithoutExtension(existing.BodyFile), ct);
+            if (pending is not null) throw new SharedOperationException("SHARED_BASE_UNAVAILABLE");
+        }
         SharedMemorySnapshot? other = destination is { } target ? RequireEntry(snapshot, target) : null;
         if (other?.Availability == SharedDurableAvailability.ReadOnly) throw new SharedOperationException("SHARED_FORMAT_READ_ONLY");
         if (operation == "link")

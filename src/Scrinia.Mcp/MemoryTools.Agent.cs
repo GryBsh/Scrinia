@@ -141,8 +141,9 @@ public sealed partial class ScriniaMcpTools
         if (bodies.Length == 0)
             return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);
         var preferred = bodies.Any(member => member.IsMarkdown) ? bodies.Where(member => member.IsMarkdown).ToArray() : bodies;
-        var selected = preferred.Length == 1 ? preferred[0] : preferred.SingleOrDefault(member => member.Address.Value == path);
-        if (selected is null) return PersonaConflict();
+        if (preferred.Length > 1) preferred = preferred.Where(member => member.Address.Value == path).ToArray();
+        if (preferred.Length != 1) return PersonaConflict();
+        var selected = preferred[0];
 
         string? content;
         if (selected.IsMarkdown)
@@ -150,9 +151,16 @@ public sealed partial class ScriniaMcpTools
             _ = ReadSidecarMeta(selected.BodyPath, ScriniaMcpJsonContext.Default.AgentFileMeta);
             content = await File.ReadAllTextAsync(selected.BodyPath, cancellationToken);
         }
+        else if (InspectPersonaRecovery(store, lease, subject, cancellationToken) is { } recovery) return recovery;
+        else if (selected.IsHistorical)
+        {
+            if (store is not FileMemoryStore files)
+                return ResponseBuilder.Error("This store cannot verify historical persona recovery evidence.", ErrorCodes.NotSupported);
+            string artifact = await LegacyPersonaInventory.ReadHistoricalArtifactAsync(files, lease, selected, cancellationToken);
+            content = DecodeFileEntityBody(Scrinia.Core.Encoding.Nmp2Strategy.Instance.Decode(artifact));
+        }
         else
         {
-            if (InspectPersonaRecovery(store, lease, subject, cancellationToken) is { } recovery) return recovery;
             // The shared factory suppresses first-use layout migration but uses the normal
             // recovery-checked artifact reader. Keep unrelated legacy trees in place on recall.
             using var nonMigrating = store is FileMemoryStore && StoreLayoutMigration.NeedsMigration(store.WorkspaceRoot)
@@ -182,10 +190,25 @@ public sealed partial class ScriniaMcpTools
             {
                 string? description = member.IsMarkdown && member.MetaPath is not null
                     ? ReadSidecarMeta(member.BodyPath, ScriniaMcpJsonContext.Default.AgentFileMeta)?.Description : null;
-                lines.Add($"- {member.Address} ({Path.GetExtension(member.BodyPath)}{conflict})" + FileEntityDescriptionSuffix(description));
+                string representation = member.IsHistorical
+                    ? Path.GetRelativePath(Path.Combine(store.WorkspaceRoot, ".scrinia"), member.BodyPath).Replace('\\', '/')
+                    : Path.GetExtension(member.BodyPath);
+                lines.Add($"- {member.Address} ({representation}{conflict})" + FileEntityDescriptionSuffix(description));
             }
         }
         return ResponseBuilder.Success(string.Join('\n', lines)).WithAction("listed");
+    }
+
+    private static bool IsOwnedPersonaArchive(string file, string name)
+    {
+        string extension = file.EndsWith(".meta.json", StringComparison.OrdinalIgnoreCase) ? ".meta.json" : ".md";
+        if (!file.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) return false;
+        string stem = file[..^extension.Length];
+        int separator = stem.LastIndexOf('_');
+        if (separator != name.Length || !stem.StartsWith(name, StringComparison.Ordinal)) return false;
+        // Historical numeric stamps and current date-time stamps (including collision suffixes)
+        // contain only decimal groups. An arbitrary suffix does not prove archive ownership.
+        return stem[(separator + 1)..].Split('-').All(part => part.Length > 0 && part.All(char.IsAsciiDigit));
     }
 
     private static McpResponse? InspectPersonaRecovery(IMemoryStore store, WorkspaceLease lease, string subject, CancellationToken ct)
@@ -217,6 +240,9 @@ public sealed partial class ScriniaMcpTools
             if (InspectPersonaRecovery(store, lease, subject, cancellationToken) is { } recovery) return recovery;
             if (store is not FileMemoryStore files)
                 return ResponseBuilder.Error("This store does not support deletion under workspace admission.", ErrorCodes.NotSupported);
+            if (member.IsHistorical)
+                return ResponseBuilder.Error("This historical layout has no supported in-place deletion transaction.",
+                    ErrorCodes.NotSupported, "Back up the full workspace and resolve the historical persona manually.");
             files.DeleteShared(lease, member.Address, cancellationToken);
             return ResponseBuilder.Success($"Forgot {member.Address}.").WithAction("forgotten")
                 .WithPath(member.Address.Value).WithFileChanges().WithPersistedIdentity(member.Address.Value);
@@ -228,8 +254,7 @@ public sealed partial class ScriniaMcpTools
         string versionsDir = Path.Combine(Path.GetDirectoryName(filePath)!, "versions");
         string[] versionPaths = Directory.Exists(versionsDir)
             ? Directory.EnumerateFiles(versionsDir, name + "_*")
-                .Where(path => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ||
-                               path.EndsWith(".meta.json", StringComparison.OrdinalIgnoreCase))
+                .Where(path => IsOwnedPersonaArchive(Path.GetFileName(path), name))
                 .ToArray()
             : [];
         try

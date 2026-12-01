@@ -62,6 +62,93 @@ public sealed class LegacyPersonaCompatibilityTests
         (await tools.MemoryRecall("/agent/other")).Should().Contain("untouched");
     }
 
+    [Fact]
+    public async Task ForgetMarkdown_DeletesOnlyArchivesWithTheExactOwner()
+    {
+        using var scope = new TestHelpers.StoreScope();
+        foreach (string name in new[] { "old", "old_notes" })
+            LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, name, "live " + name);
+        string directory = Directory.CreateDirectory(Path.Combine(
+            PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir), "versions")).FullName;
+        const string stamp = "20261201-120000000-2";
+        foreach (string name in new[] { "old", "old_notes" })
+            foreach (string extension in new[] { ".md", ".meta.json" })
+                File.WriteAllText(Path.Combine(directory, name + "_" + stamp + extension), name + extension);
+        string ambiguous = Path.Combine(directory, "old_unknown.md");
+        File.WriteAllText(ambiguous, "unknown owner");
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        (await new ScriniaMcpTools().MemoryForget("/agent/old")).Should().Contain("forgotten");
+        var after = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        foreach (var (path, bytes) in before.Where(pair => pair.Key.Contains("old_notes", StringComparison.Ordinal) ||
+                                                           pair.Key.EndsWith("/old_unknown.md", StringComparison.Ordinal)))
+            after[path].Should().Equal(bytes);
+        File.Exists(Path.Combine(directory, $"old_{stamp}.md")).Should().BeFalse();
+        File.Exists(Path.Combine(directory, $"old_{stamp}.meta.json")).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("topics/agent")]
+    [InlineData("topics/entity/agent")]
+    [InlineData("topics/memory/agent")]
+    [InlineData("store/agent")]
+    public async Task HistoricalLayout_IsReadInPlaceAndProtectsOverlappingMarkdown(string relative)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        string directory = Directory.CreateDirectory(Path.Combine(scope.WorkspaceDir, ".scrinia", relative)).FullName;
+        File.WriteAllText(Path.Combine(directory, "old.nmp2"), Scrinia.Core.Encoding.Nmp2ChunkedEncoder.Encode("historical body"));
+        var tools = new ScriniaMcpTools();
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        (await tools.MemoryRecall("/agent/old")).Should().Contain("historical body");
+        (await tools.MemoryRecall("/agent/")).Should().Contain(relative + "/old.nmp2");
+        (await tools.MemoryForget("/agent/old")).Should().Contain("NOT_SUPPORTED").And.Contain("manually");
+        LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "old", "markdown body");
+        before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        (await tools.MemoryRecall("/agent/old")).Should().Contain("markdown body").And.Contain("legacy representation");
+        (await tools.MemoryForget("/agent/old")).Should().Contain("LEGACY_PERSONA_CONFLICT");
+        LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
+    }
+
+    [Theory]
+    [InlineData("prepared")]
+    [InlineData("unsupported")]
+    [InlineData("unreadable")]
+    public async Task HistoricalLayout_RefusesPendingOrUnverifiedEvidenceWithoutReplaying(string kind)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        string directory = Directory.CreateDirectory(Path.Combine(scope.WorkspaceDir, ".scrinia", "topics", "agent")).FullName;
+        File.WriteAllText(Path.Combine(directory, "old.nmp2"), Scrinia.Core.Encoding.Nmp2ChunkedEncoder.Encode("private body"));
+        var entry = new ArtifactEntry("old", "file://old", 1, 1, DateTimeOffset.UtcNow);
+        var journal = RestoreJournalCodec.CreatePrepared("local:agent", [new RestoreJournalPayload(entry, [1], [2])]);
+        byte[] bytes = kind switch
+        {
+            "prepared" => RestoreJournalCodec.Serialize(journal),
+            "unsupported" => """{"format":"scrinia.restore-journal","version":99,"state":"prepared"}"""u8.ToArray(),
+            _ => "{"u8.ToArray()
+        };
+        File.WriteAllBytes(Path.Combine(directory, ".restore-journal.json"), bytes);
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        (await new ScriniaMcpTools().MemoryRecall("/agent/old")).Should().Contain("RECOVERY").And.NotContain("private body");
+        LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
+    }
+
+    [Fact]
+    public async Task HistoricalLayout_RefusesSameNameNmpInDifferentDirectories()
+    {
+        using var scope = new TestHelpers.StoreScope();
+        foreach (string location in new[] { "topics/agent", "topics/Entity/agent" })
+        {
+            string directory = Directory.CreateDirectory(Path.Combine(scope.WorkspaceDir, ".scrinia", location)).FullName;
+            File.WriteAllText(Path.Combine(directory, "old.nmp2"), Scrinia.Core.Encoding.Nmp2ChunkedEncoder.Encode(location));
+        }
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        var tools = new ScriniaMcpTools();
+        (await tools.MemoryRecall("/agent/")).Should().Contain("topics/agent/old.nmp2").And.Contain("topics/Entity/agent/old.nmp2");
+        (await tools.MemoryRecall("/agent/old")).Should().Contain("LEGACY_PERSONA_CONFLICT");
+        (await tools.MemoryForget("/agent/old")).Should().Contain("LEGACY_PERSONA_CONFLICT");
+        LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -90,21 +177,7 @@ public sealed class LegacyPersonaCompatibilityTests
     {
         using var scope = new TestHelpers.StoreScope();
         await LegacyPersonaFixture.SeedLegacyAsync(TestHelpers.Store, "old", "private body");
-        string directory = Directory.CreateDirectory(PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir)).FullName;
-        string id = Guid.NewGuid().ToString("N");
-        string evidence = Path.Combine(directory, $".file-entity-{id}.recovery");
-        if (evidenceSubject == "corrupt") File.WriteAllText(evidence, "{");
-        else
-        {
-            string body = Path.Combine(directory, evidenceSubject + ".md");
-            string meta = Path.ChangeExtension(body, ".meta.json");
-            var mutation = new FileEntityMutation("agent", evidenceSubject, body, meta,
-                Path.Combine(directory, "versions"), [], null, false, false);
-            var envelope = new FileEntityTransactionCoordinator(scope.WorkspaceDir).CreateEnvelope(mutation,
-                RawMemberSnapshot.Capture(body, false, []), RawMemberSnapshot.Capture(meta, false, []),
-                id, evidence, null, null);
-            File.WriteAllBytes(evidence, RecoveryEnvelopeCodec.Serialize(envelope));
-        }
+        string evidence = LegacyPersonaFixture.SeedMarkdownRecovery(scope.WorkspaceDir, evidenceSubject);
         var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
         var tools = new ScriniaMcpTools();
         string recall = await tools.MemoryRecall("/agent/old");
