@@ -132,6 +132,62 @@ public sealed class LegacyPersonaCompatibilityTests
         LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
     }
 
+    [Theory]
+    [InlineData("topics/agent", "memories/agent", ".restore-journal.json", "{")]
+    [InlineData("store/agent", "topics/entity/agent", "versions/.append-journal.json", "{")]
+    [InlineData("topics/memory/agent", "store/agent", ".restore-journal.json", "unsupported")]
+    [InlineData("topics/agent", "topics/memory/agent", ".restore-journal.json", "prepared")]
+    [InlineData("topics/entity/agent", "topics/agent", "coordinator", "{")]
+    public async Task HistoricalRecall_RequiresEveryEquivalentNmpScopeToBeVerifiable(
+        string bodyDirectory, string evidenceDirectory, string evidenceFile, string evidenceKind)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        string root = Path.Combine(scope.WorkspaceDir, ".scrinia");
+        string bodyDir = Directory.CreateDirectory(Path.Combine(root, bodyDirectory)).FullName;
+        File.WriteAllText(Path.Combine(bodyDir, "old.nmp2"), Scrinia.Core.Encoding.Nmp2ChunkedEncoder.Encode("private body"));
+        string journalDir = Directory.CreateDirectory(Path.Combine(root, evidenceDirectory)).FullName;
+        string journal = evidenceFile == "coordinator" ? MultiMemoryTransactionRecordCodec.GetPath(journalDir)
+            : Path.Combine(journalDir, evidenceFile);
+        Directory.CreateDirectory(Path.GetDirectoryName(journal)!);
+        if (evidenceKind == "prepared")
+        {
+            var entry = new ArtifactEntry("old", "file://old", 1, 1, DateTimeOffset.UtcNow);
+            File.WriteAllBytes(journal, RestoreJournalCodec.Serialize(RestoreJournalCodec.CreatePrepared(
+                "local:agent", [new RestoreJournalPayload(entry, [1], [2])])));
+        }
+        else File.WriteAllText(journal, evidenceKind == "unsupported"
+            ? """{"format":"scrinia.recovery","version":99}""" : evidenceKind);
+
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        var recall = await new ScriniaMcpTools().MemoryRecall("/agent/old");
+        recall.Should().Contain("RECOVERY_BLOCKED").And.NotContain("private body");
+        if (evidenceKind == "unsupported") recall.Should().Contain("unsupportedVersion");
+        if (evidenceKind == "prepared") recall.Should().Contain("inconsistent");
+        LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
+    }
+
+    [Theory]
+    [InlineData(false, "topics/agent", "versions/.append-journal.json")]
+    [InlineData(true, "topics/entity/agent", ".restore-journal.json")]
+    [InlineData(true, "memories/agent", ".restore-journal.json")]
+    public async Task CurrentPersona_ProtectsEvidenceOnlyCompetingNmpScopes(bool markdown, string evidenceDirectory, string evidenceFile)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        if (markdown) LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "old", "markdown body");
+        else await LegacyPersonaFixture.SeedLegacyAsync(TestHelpers.Store, "old", "current body");
+        string directory = Directory.CreateDirectory(Path.Combine(scope.WorkspaceDir, ".scrinia", evidenceDirectory)).FullName;
+        string journal = Path.Combine(directory, evidenceFile);
+        Directory.CreateDirectory(Path.GetDirectoryName(journal)!);
+        File.WriteAllText(journal, "{");
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        var tools = new ScriniaMcpTools();
+        string recall = await tools.MemoryRecall("/agent/old");
+        if (markdown) recall.Should().Contain("markdown body");
+        else recall.Should().Contain("RECOVERY_BLOCKED").And.Contain(Path.GetFileName(journal)).And.NotContain("current body");
+        (await tools.MemoryForget("/agent/old")).Should().Contain("RECOVERY_BLOCKED").And.Contain(Path.GetFileName(journal));
+        LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
+    }
+
     [Fact]
     public async Task HistoricalLayout_RefusesSameNameNmpInDifferentDirectories()
     {

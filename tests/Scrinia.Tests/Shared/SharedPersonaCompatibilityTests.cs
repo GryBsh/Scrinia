@@ -144,6 +144,35 @@ public sealed class SharedPersonaCompatibilityTests
         }
     }
 
+    [Theory]
+    [InlineData(false, "topics/memory/agent", ".restore-journal.json")]
+    [InlineData(true, "store/agent", "versions/.append-journal.json")]
+    [InlineData(true, "memories/agent", ".restore-journal.json")]
+    public async Task SharedForget_ProtectsEvidenceOnlyCompetingNmpScopes(bool markdown, string evidenceDirectory, string evidenceFile)
+    {
+        using var fixture = new SharedOperationFixture();
+        if (markdown) LegacyPersonaFixture.SeedMarkdown(fixture.BaseRoot, "old", "markdown body");
+        else await SeedNmp(fixture.BaseRoot, ValidMetadata);
+        var tools = fixture.Restart();
+        (await tools.Recall("team", "/agent/old")).Should().Contain(markdown ? "markdown body" : "nmp body");
+        string directory = Directory.CreateDirectory(Path.Combine(fixture.BaseRoot, ".scrinia", evidenceDirectory)).FullName;
+        string journal = Path.Combine(directory, evidenceFile);
+        Directory.CreateDirectory(Path.GetDirectoryName(journal)!);
+        File.WriteAllText(journal, "{");
+        // Historical journals can participate in the fingerprint. Open with that exact
+        // generation so a stale-base refusal cannot mask an evidence-admission failure.
+        if (evidenceDirectory != "memories/agent")
+        {
+            tools = fixture.Restart();
+            (await tools.List("team")).Should().Contain("total: 1");
+        }
+        var before = LegacyPersonaFixture.Snapshot(fixture.BaseRoot);
+        string result = await tools.Forget("team", "/agent/old");
+        result.Should().Contain("SHARED_BASE_UNAVAILABLE").And.Contain("mutation: none")
+            .And.NotContain("markdown body").And.NotContain("nmp body");
+        LegacyPersonaFixture.Snapshot(fixture.BaseRoot).Should().BeEquivalentTo(before);
+    }
+
     private static async Task SeedNmp(string root, string? metadata)
     {
         using var store = FileMemoryStore.CreateShared(root);

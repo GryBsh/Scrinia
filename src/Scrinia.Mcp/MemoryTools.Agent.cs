@@ -161,6 +161,7 @@ public sealed partial class ScriniaMcpTools
         }
         else
         {
+            using var historicalScopes = LegacyPersonaInventory.HoldNmpRecoveryBarrier(store, lease, includeCurrent: false, cancellationToken);
             // The shared factory suppresses first-use layout migration but uses the normal
             // recovery-checked artifact reader. Keep unrelated legacy trees in place on recall.
             using var nonMigrating = store is FileMemoryStore && StoreLayoutMigration.NeedsMigration(store.WorkspaceRoot)
@@ -235,6 +236,12 @@ public sealed partial class ScriniaMcpTools
         if (matches.Length == 0)
             return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);
         var member = matches[0];
+        if (!member.IsHistorical)
+        {
+            // Exclusive workspace admission keeps the verified directories stable through deletion.
+            using var competingScopes = LegacyPersonaInventory.HoldNmpRecoveryBarrier(store, lease,
+                includeCurrent: member.IsMarkdown, cancellationToken);
+        }
         if (!member.IsMarkdown)
         {
             if (InspectPersonaRecovery(store, lease, subject, cancellationToken) is { } recovery) return recovery;

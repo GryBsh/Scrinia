@@ -39,27 +39,108 @@ internal static class LegacyPersonaInventory
     {
         lease.AssertValid(store.WorkspaceRoot);
         string directory = Path.GetDirectoryName(member.BodyPath)!;
-        string lockPath = Path.Combine(directory, ".lock");
         if (!member.IsHistorical || !PathContainment.IsWithin(store.WorkspaceRoot, directory) ||
-            !PathContainment.IsWithin(directory, lockPath) || !PathContainment.IsWithin(directory, member.BodyPath))
+            !PathContainment.IsWithin(directory, member.BodyPath))
             throw new ScopeContainmentException("local:agent");
-        using var scopeLock = FileLock.AcquireShared(lockPath, TimeSpan.FromSeconds(5), ct);
+        using var barrier = HoldNmpRecoveryBarrier(store, lease, includeCurrent: true, ct, requiredDirectory: directory);
+        RecoveryFileType.RequireRegularFile(member.BodyPath);
+        return await File.ReadAllTextAsync(member.BodyPath, ct);
+    }
+
+    // Historical carriers have no admitted replay path. Prove their physical scopes even
+    // when a journal is the only file. The current NMP transaction owns its own scope.
+    internal static IDisposable HoldNmpRecoveryBarrier(IMemoryStore store, WorkspaceLease lease, bool includeCurrent,
+        CancellationToken ct, string? requiredDirectory = null)
+    {
+        lease.AssertValid(store.WorkspaceRoot);
+        var held = new NmpScopeLocks();
+        try
+        {
+            // All readers acquire historical locks in the same order, ahead of the current
+            // scope (which the ordinary current-layout reader/transaction can acquire itself).
+            bool verifiedRequiredDirectory = requiredDirectory is null;
+            foreach (var (directory, _) in NmpDirectories(store.WorkspaceRoot)
+                .Where(item => includeCurrent || item.Historical)
+                .OrderByDescending(item => item.Historical).ThenBy(item => item.Directory, StringComparer.Ordinal))
+            {
+                ct.ThrowIfCancellationRequested();
+                string lockPath = Path.Combine(directory, ".lock");
+                if (!PathContainment.IsWithin(directory, lockPath)) throw new ScopeContainmentException("local:agent");
+                held.Add(FileLock.AcquireShared(lockPath, TimeSpan.FromSeconds(5), ct));
+                VerifyRecovery(store, directory, ct);
+                if (directory == requiredDirectory) verifiedRequiredDirectory = true;
+            }
+            if (!verifiedRequiredDirectory) throw new ScopeContainmentException("local:agent");
+            return held;
+        }
+        catch { held.Dispose(); throw; }
+    }
+
+    private sealed class NmpScopeLocks : IDisposable
+    {
+        private readonly Stack<FileLock> _held = new();
+        internal void Add(FileLock scopeLock) => _held.Push(scopeLock);
+        public void Dispose()
+        {
+            while (_held.TryPop(out var scopeLock)) scopeLock.Dispose();
+        }
+    }
+
+    private static void VerifyRecovery(IMemoryStore store, string directory, CancellationToken ct)
+    {
         const string scope = "local:agent";
-        var evidence = store.DiscoverRecoveryForScope(scope, directory, ct);
+        var evidence = store is FileMemoryStore files
+            ? files.DiscoverRecoveryForScope(scope, directory, ct)
+            : new RecoveryDiscoveryCoordinator().Discover(scope, directory, cancellationToken: ct);
         if (evidence.BlockingEvidence is { } block) throw FileMemoryStore.CreateDiscoveryRecoveryException(block);
         if (evidence.CoordinatorRecord is { } coordinator)
             throw FileMemoryStore.CreateDiscoveryRecoveryException(new RecoveryBlock(scope,
                 MultiMemoryTransactionRecordCodec.GetPath(directory), null, coordinator.TransactionId,
-                RecoveryBlockReason.Inconsistent, "The historical persona scope has pending coordinator evidence."));
+                RecoveryBlockReason.Inconsistent, "The persona scope has pending coordinator evidence."));
         if (evidence.Candidates.Count > 0)
         {
             var candidate = evidence.Candidates[0];
             throw FileMemoryStore.CreateDiscoveryRecoveryException(new RecoveryBlock(scope, candidate.EvidencePath,
                 candidate.Operation, candidate.OperationId, RecoveryBlockReason.Inconsistent,
-                "The historical persona scope has pending recovery evidence."));
+                "The persona scope has pending recovery evidence."));
         }
-        RecoveryFileType.RequireRegularFile(member.BodyPath);
-        return await File.ReadAllTextAsync(member.BodyPath, ct);
+    }
+
+    private static IEnumerable<(string Directory, bool Historical)> NmpDirectories(string root)
+    {
+        string scrinia = Path.Combine(root, ".scrinia");
+        string topics = Path.Combine(scrinia, "topics");
+        var directories = new List<(string Directory, bool Historical)>
+        {
+            (PathRouter.ToStoreDir("local:agent", root), false),
+            (Path.Combine(scrinia, "store", "agent"), true),
+            (Path.Combine(topics, "agent"), true)
+        };
+        if (Exists(topics))
+        {
+            // The existing layout mapper strips these prefixes case-insensitively.
+            foreach (string directory in Directory.EnumerateDirectories(topics))
+            {
+                string prefix = Path.GetFileName(directory);
+                if (prefix.Equals("entity", StringComparison.OrdinalIgnoreCase) ||
+                    prefix.Equals("memory", StringComparison.OrdinalIgnoreCase))
+                    directories.Add((Path.Combine(directory, "agent"), true));
+            }
+        }
+        return directories.Where(item => Exists(item.Directory));
+
+        bool Exists(string directory)
+        {
+            if (!PathContainment.IsWithin(root, directory)) throw new ScopeContainmentException("local:agent");
+            try
+            {
+                if ((File.GetAttributes(directory) & FileAttributes.Directory) == 0)
+                    throw new ScopeContainmentException("local:agent");
+                return true;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
     }
 
     internal static IReadOnlyList<LegacyPersonaMember> Enumerate(IMemoryStore store, WorkspaceLease lease, CancellationToken ct)
@@ -68,22 +149,8 @@ internal static class LegacyPersonaInventory
         if (lease.CapturedAbsentWorkspace) return [];
         var members = new List<LegacyPersonaMember>();
         Collect(PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot), ".md", true);
-        Collect(PathRouter.ToStoreDir("local:agent", store.WorkspaceRoot), ".nmp2", false);
-        string root = Path.Combine(store.WorkspaceRoot, ".scrinia");
-        Collect(Path.Combine(root, "store", "agent"), ".nmp2", false, historical: true);
-        string topics = Path.Combine(root, "topics");
-        Collect(Path.Combine(topics, "agent"), ".nmp2", false, historical: true);
-        if (Directory.Exists(topics))
-        {
-            // StoreLayoutMigration strips the first entity/ or memory/ component case-insensitively.
-            foreach (string directory in Directory.EnumerateDirectories(topics))
-            {
-                string prefix = Path.GetFileName(directory);
-                if (prefix.Equals("entity", StringComparison.OrdinalIgnoreCase) ||
-                    prefix.Equals("memory", StringComparison.OrdinalIgnoreCase))
-                    Collect(Path.Combine(directory, "agent"), ".nmp2", false, historical: true);
-            }
-        }
+        foreach (var (directory, historical) in NmpDirectories(store.WorkspaceRoot))
+            Collect(directory, ".nmp2", false, historical);
         return members.OrderBy(member => member.Address.Value, StringComparer.Ordinal)
             .ThenByDescending(member => member.IsMarkdown).ToArray();
 

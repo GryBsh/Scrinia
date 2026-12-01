@@ -140,6 +140,17 @@ internal static class SharedMemoryOperations
         if (personaDeletion && LegacyPersonaInventory.Enumerate(runtime.Store, lease.Admission, ct)
             .Any(member => member.IsHistorical && member.Address.Value.Equals(address.Value, StringComparison.OrdinalIgnoreCase)))
             throw new SharedOperationException(LegacyPersonaInventory.Conflict);
+        if (personaDeletion)
+        {
+            try
+            {
+                using var competingScopes = LegacyPersonaInventory.HoldNmpRecoveryBarrier(runtime.Store, lease.Admission,
+                    includeCurrent: existing!.IsFileEntity, ct);
+            }
+            catch (RestoreRecoveryException) { throw new SharedOperationException("SHARED_BASE_UNAVAILABLE"); }
+            catch (AppendStoreException exception) when (exception.Code == AppendStoreErrorCode.RecoveryRequired &&
+                exception.Recovery is not null) { throw new SharedOperationException("SHARED_BASE_UNAVAILABLE"); }
+        }
         if (personaDeletion && existing is { IsFileEntity: false })
         {
             string directory = PathRouter.ToFileEntityDir("agent", runtime.RegisteredRoot);

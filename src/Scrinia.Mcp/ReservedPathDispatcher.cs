@@ -70,6 +70,12 @@ internal sealed class ReservedPathDispatcher
         {
             return ScriniaMcpTools.RecoveryBlockedResponse(exception);
         }
+        catch (AppendStoreException exception) when (exception.Code == AppendStoreErrorCode.RecoveryRequired &&
+            exception.Recovery is not null && operation is ReservedPathOperation.Read or ReservedPathOperation.Delete &&
+            Classify(address) == ReservedPathKind.Agent)
+        {
+            return ScriniaMcpTools.AppendRecoveryBlockedResponse(exception, "local:agent").WithPath(address.Value);
+        }
         catch (BundleImportException exception)
         {
             return ResponseBuilder.Error(exception, "Resolve retained bundle recovery evidence before retrying.");

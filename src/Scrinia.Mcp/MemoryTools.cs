@@ -478,7 +478,7 @@ public sealed partial class ScriniaMcpTools
         _ => "unknown"
     };
 
-    private static McpResponse AppendRecoveryBlockedResponse(
+    internal static McpResponse AppendRecoveryBlockedResponse(
         AppendStoreException exception, string scope)
     {
         AppendRecoveryInfo recovery = exception.Recovery
