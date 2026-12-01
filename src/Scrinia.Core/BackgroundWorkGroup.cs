@@ -74,6 +74,7 @@ internal sealed class BackgroundWorkGroup
         return registration;
     }
 
+    internal Action? BeforeTerminalRequestForTests { get; set; }
     internal Action? BeforeFinalQuiescenceForTests { get; set; }
     internal Action<Task<bool>>? BeforeDeferredWorkReleaseForTests { get; set; }
     internal Action<bool>? DrainGateWaitObservedForTests { get; set; }
@@ -166,6 +167,7 @@ internal sealed class BackgroundWorkGroup
     /// admitted work, participant flushes and cancellation callbacks through their actual exit.</summary>
     internal Task<BackgroundShutdownResult> CompleteAsync(TimeSpan timeout, TimeSpan cancellationGrace)
     {
+        BeforeTerminalRequestForTests?.Invoke();
         lock (_gate)
             return _terminalRequest ??= ObserveTerminalAsync(Task.Run(DrainToCompletionAsync), timeout, cancellationGrace);
     }

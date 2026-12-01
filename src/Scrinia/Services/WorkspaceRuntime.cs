@@ -56,8 +56,7 @@ internal sealed class WorkspaceRuntime(
 {
     private readonly Lock _gate = new();
     private Task<bool>? _completion;
-    private bool _cancelBackground;
-    private bool _backgroundTerminal;
+    private readonly TaskCompletionSource _drainDeadline = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal string Root { get; } = root;
     internal WorkspaceServices Services { get; } = services;
@@ -112,13 +111,11 @@ internal sealed class WorkspaceRuntime(
             Maintenance.Dispose();
         }
 
-        Task<BackgroundShutdownResult> terminal;
-        lock (_gate)
-        {
-            terminal = Services.BackgroundWork.CompleteAsync(Timeout.InfiniteTimeSpan, TimeSpan.Zero);
-            _backgroundTerminal = true;
-            if (_cancelBackground) Services.BackgroundWork.RequestTerminalCancellation();
-        }
+        // Participant inspection can hold the group lock. Only the cleanup worker enters
+        // that lock, including when a deadline expired before background admission closed.
+        var terminal = Services.BackgroundWork.CompleteAsync(Timeout.InfiniteTimeSpan, TimeSpan.Zero);
+        if (await Task.WhenAny(terminal, _drainDeadline.Task).ConfigureAwait(false) == _drainDeadline.Task)
+            Services.BackgroundWork.RequestTerminalCancellation();
         var background = await terminal.ConfigureAwait(false);
         await background.Completion.ConfigureAwait(false);
         try { await resources.DisposeAsync(published: true).ConfigureAwait(false); }
@@ -145,11 +142,7 @@ internal sealed class WorkspaceRuntime(
         }
         catch (TimeoutException) when (!completion.IsFaulted) { }
 
-        lock (_gate)
-        {
-            _cancelBackground = true;
-            if (_backgroundTerminal) Services.BackgroundWork.RequestTerminalCancellation();
-        }
+        _drainDeadline.TrySetResult();
         try { await completion.WaitAsync(grace).ConfigureAwait(false); }
         catch (TimeoutException) when (!completion.IsFaulted) { }
         return new(false, completion);

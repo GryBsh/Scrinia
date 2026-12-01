@@ -218,6 +218,70 @@ public sealed class WorkspaceRuntimeTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ZeroBudgetShutdown_ReturnsWhileParticipantInspectionHoldsGroupLock(bool reusableScanFirst)
+    {
+        var provider = new Provider();
+        await using var runtime = await WorkspaceRuntimeFactory.OpenAsync(_root, new(), new(Provider: new(provider, true)));
+        var group = runtime.Services.BackgroundWork;
+        var inspecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteringTerminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var registration = group.Register(new BlockingInspection(inspecting, release));
+        group.BeforeTerminalRequestForTests = () => enteringTerminal.TrySetResult();
+        var timeout = TimeSpan.FromSeconds(5);
+        Task<bool>? reusable = null;
+        Task<RuntimeShutdownResult>? first = null;
+        RuntimeShutdownResult? observed = null;
+        try
+        {
+            if (reusableScanFirst)
+            {
+                // Hold the group lock before runtime cleanup even requests terminal completion.
+                reusable = group.DrainAsync(timeout);
+                await inspecting.Task.WaitAsync(timeout);
+            }
+            first = runtime.ShutdownAsync(Timeout.InfiniteTimeSpan, TimeSpan.Zero);
+            await enteringTerminal.Task.WaitAsync(timeout);
+            await inspecting.Task.WaitAsync(timeout);
+
+            // The watchdog also bounds the synchronous portion of ShutdownAsync.
+            observed = await Task.Run(() => runtime.ShutdownAsync(TimeSpan.Zero, TimeSpan.Zero))
+                .WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(observed.Completed);
+            Assert.False(observed.Completion.IsCompleted);
+            Assert.Equal(0, provider.Disposals);
+        }
+        finally
+        {
+            release.Set();
+            group.BeforeTerminalRequestForTests = null;
+            if (reusable is not null) await reusable.WaitAsync(timeout);
+        }
+        var settled = await first.WaitAsync(timeout);
+        Assert.Same(observed.Completion, settled.Completion);
+        await observed.Completion.WaitAsync(timeout);
+        Assert.Equal(1, provider.Disposals);
+    }
+
+    private sealed class BlockingInspection(TaskCompletionSource entered, ManualResetEventSlim release) : IBackgroundWorkParticipant
+    {
+        public bool IsDisposed
+        {
+            get
+            {
+                entered.TrySetResult();
+                release.Wait();
+                return false;
+            }
+        }
+
+        public bool HasPendingWork => false;
+        public Task FlushAsync(CancellationToken ct) => Task.CompletedTask;
+    }
+
     [Fact]
     public async Task ShutdownTimeout_RetainsDependenciesUntilCompletion()
     {
