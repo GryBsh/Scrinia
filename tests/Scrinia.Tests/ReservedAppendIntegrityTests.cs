@@ -690,7 +690,7 @@ public sealed class ReservedAppendIntegrityTests
         PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.FaultPhase.FileEntityEvidenceCleanup, FileEntityFaultPoint.EvidenceCleanup.ToString());
         try
         {
-            McpResponse response = await ScriniaMcpTools.AppendSkillAsync("warning", ["suffix"], CancellationToken.None);
+            McpResponse response = await tools.AppendSkillAsync("warning", ["suffix"], CancellationToken.None);
             response.Status.Should().Be("success_with_warning");
             response.Path.Should().Be(address);
             response.PersistedPath.Should().Be(address);
@@ -709,7 +709,7 @@ public sealed class ReservedAppendIntegrityTests
         PersistenceFaultInjector.FailOnceAt(PersistenceFaultInjector.FaultPhase.FileEntityEvidenceCleanup, FileEntityFaultPoint.EvidenceCleanup.ToString());
         try
         {
-            McpResponse response = await ScriniaMcpTools.AppendSkillAsync("qa", ["suffix"], CancellationToken.None);
+            McpResponse response = await new ScriniaMcpTools().AppendSkillAsync("qa", ["suffix"], CancellationToken.None);
             response.Status.Should().Be("success_with_warning");
             response.Path.Should().Be($"/{kind}/qa");
             response.PersistedPath.Should().Be($"/{kind}/qa");

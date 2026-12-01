@@ -171,7 +171,7 @@ public sealed partial class ScriniaMcpTools
         else
         {
             // Store-based resolution (memory name, ephemeral, etc.)
-            var store = MemoryStoreContext.Current;
+            var store = OptionalStore;
             if (store is null)
                 return ResponseBuilder.Error(
                     $"Memory '{address}' not found.",
@@ -221,7 +221,7 @@ public sealed partial class ScriniaMcpTools
 
             if (offset is not null || limit is not null)
                 return RecallPage(chunkContent, input, chunk, offset ?? 0, limit ?? 4096, actionLabel);
-            SessionBudget.RecordAccess(input, chunkContent.Length);
+            Budget.RecordAccess(input, chunkContent.Length);
             return ResponseBuilder.Success($"Chunk {chunk}/{chunkCount}\n\n{chunkContent}").WithAction(actionLabel)
                 .WithTruncationAdvice(RecallTruncationAdvice);
         }
@@ -230,7 +230,7 @@ public sealed partial class ScriniaMcpTools
         string decoded = System.Text.Encoding.UTF8.GetString(bytes);
         if (offset is not null || limit is not null)
             return RecallPage(decoded, input, chunk, offset ?? 0, limit ?? 4096, actionLabel);
-        SessionBudget.RecordAccess(input, decoded.Length);
+        Budget.RecordAccess(input, decoded.Length);
 
         if (chunkCount > 1)
             return ResponseBuilder.Success($"({chunkCount} chunks)\n\n{decoded}").WithAction(actionLabel)
@@ -240,7 +240,7 @@ public sealed partial class ScriniaMcpTools
             .WithTruncationAdvice(RecallTruncationAdvice);
     }
 
-    private static McpResponse RecallPage(string content, string input, int? chunk,
+    private McpResponse RecallPage(string content, string input, int? chunk,
         int offset, int limit, string actionLabel)
     {
         if (offset < 0 || offset > content.Length || limit is < 2 or > 4096 ||
@@ -251,7 +251,7 @@ public sealed partial class ScriniaMcpTools
         if (end < content.Length && end > offset && char.IsHighSurrogate(content[end - 1]) && char.IsLowSurrogate(content[end]))
             end--;
         string page = content[offset..end];
-        SessionBudget.RecordAccess(input, page.Length);
+        Budget.RecordAccess(input, page.Length);
         var response = ResponseBuilder.Success(page).WithAction(actionLabel)
             .WithInfo($"Character offset: {offset}; returned: {page.Length}; total: {content.Length}; next offset: {end}.");
         return end < content.Length
@@ -1025,11 +1025,12 @@ public sealed partial class ScriniaMcpTools
                 PathPrefix = pathPrefix,
                 AttributeFilter = attributeFilter,
             },
-            SearchContributorContext.Current,
-            EntityGraphScoreContext.Current,
+            _services is null ? SearchContributorContext.Current : _services.SearchContributor,
+            _services is null ? EntityGraphScoreContext.Current : _services.EntityContributor,
             context,
             surfaceEntityFacts: true,
-            cancellationToken);
+            candidateOptions: _services?.CandidateOptions ?? SearchCandidateOptions.Current,
+            ct: cancellationToken);
         var matches = outcome.Matches;
 
         if (matches.Count == 0)
@@ -1058,7 +1059,7 @@ public sealed partial class ScriniaMcpTools
                     ErrorCodes.NotFound,
                     "list() to see ephemeral memories currently held in process");
 
-            try { await (MemoryEventSinkContext.Current?.OnForgottenAsync(nameOrUri, true, store, cancellationToken) ?? Task.CompletedTask); }
+            try { await (EventSink?.OnForgottenAsync(nameOrUri, true, store, cancellationToken) ?? Task.CompletedTask); }
             catch { /* plugin errors must not block forget */ }
 
             return ResponseBuilder.Success($"Forgot: ~{key}").WithAction("forgotten");
@@ -1078,7 +1079,7 @@ public sealed partial class ScriniaMcpTools
                 ErrorCodes.NotFound,
                 "list() to see available memories");
 
-        try { await (MemoryEventSinkContext.Current?.OnForgottenAsync(address, deleted || removed, store, cancellationToken) ?? Task.CompletedTask); }
+        try { await (EventSink?.OnForgottenAsync(address, deleted || removed, store, cancellationToken) ?? Task.CompletedTask); }
         catch { /* plugin errors must not block forget */ }
 
         return ResponseBuilder.Success($"Forgot: {address}.").WithFileChanges().WithAction("forgotten");
@@ -1118,7 +1119,7 @@ public sealed partial class ScriniaMcpTools
         string appendOperationId = Guid.NewGuid().ToString("N");
         name = MemoryAddress.Parse(MemoryNaming.CanonicalizeEphemeralAlias(name.ToString()));
         var store = CurrentStore;
-        var sink = MemoryEventSinkContext.Current;
+        var sink = EventSink;
 
         // ── The STORE derives, and the store also resolves ───────────────
         //
@@ -1631,9 +1632,9 @@ public sealed partial class ScriniaMcpTools
     /// Runs an event-sink call after durable state has been written. Keeping this awaitable ensures
     /// MCP and CLI writes expose the same completion and cancellation behavior.
     /// </summary>
-    private static Task FireEventSinkAsync(Func<IMemoryEventSink, Task> action)
+    private Task FireEventSinkAsync(Func<IMemoryEventSink, Task> action)
     {
-        var sink = MemoryEventSinkContext.Current;
+        var sink = EventSink;
         return sink is null ? Task.CompletedTask : action(sink);
     }
 }

@@ -16,7 +16,26 @@ public sealed partial class ScriniaMcpTools
     // The count-pattern regex that used to live here moved into MemoryDerivation with the D-05
     // rule it served: the auto-derived review condition is derivation, and derivation has one home.
 
-    private static IMemoryStore CurrentStore => MemoryStoreContext.Resolve();
+    private readonly WorkspaceServices? _services;
+
+    public ScriniaMcpTools() { }
+
+    internal ScriniaMcpTools(WorkspaceServices services) =>
+        _services = services ?? throw new ArgumentNullException(nameof(services));
+
+    private IMemoryStore CurrentStore => _services?.Store ?? MemoryStoreContext.Resolve();
+    private IMemoryStore? OptionalStore => _services?.Store ?? MemoryStoreContext.Current;
+    private SessionBudgetState Budget => _services?.SessionBudget ?? SessionBudget.Current;
+    private IMemoryEventSink? EventSink => _services is null ? MemoryEventSinkContext.Current : _services.EventSink;
+
+    private WorkspaceOperationLease? EnterOperation(ref CancellationToken cancellationToken)
+    {
+        if (_services is null)
+            return null;
+        var lease = _services.Operations.Enter(cancellationToken);
+        cancellationToken = lease.CancellationToken;
+        return lease;
+    }
 
     /// <summary>
     /// Resolves inline NMP/2 artifacts without requiring a configured store.
@@ -120,6 +139,7 @@ public sealed partial class ScriniaMcpTools
         "Use /agent/ only to access legacy records.")]
     public async Task<string> Guide(CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         string guideContent = EmbeddedPrompts.LoadGuide()
             ?? throw new InvalidOperationException("Built-in guide not found in embedded resources");
 
@@ -130,7 +150,7 @@ public sealed partial class ScriniaMcpTools
         // this trades for is enforced at test time; see GuideSizeTests.
 
         // No store configured (e.g. running outside a workspace): just return the static guide.
-        if (MemoryStoreContext.Current is null)
+        if (OptionalStore is null)
             return ResponseBuilder.SuccessUntruncated(guideContent).WithAction("guide").ToYaml();
 
         // Fold the workspace-restore context into the guide response so the agent gets warnings,
@@ -271,6 +291,7 @@ public sealed partial class ScriniaMcpTools
         [Description("False (default) adds the supplied chunks while preserving existing content. Set true only to replace the entire memory with the supplied content.")] bool replace = false,
         CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         if (string.IsNullOrWhiteSpace(path))
             return ResponseBuilder.Error(
                 "remember requires 'path'.",
@@ -540,6 +561,7 @@ public sealed partial class ScriniaMcpTools
         [Description("Optional page size in UTF-16 characters, from 2 to 4096; defaults to 4096 when offset is supplied. Content contains only the page, with continuation in info/followUp.")] int? limit = null,
         CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         if (offset is < 0 || limit is < 2 or > 4096)
             return ResponseBuilder.Error("Use offset >= 0 and limit between 2 and 4096.", ErrorCodes.InvalidParameter).ToYaml();
         if (TryClassifyArtifactInput(path, out string? inlineArtifact, out var recallError))
@@ -601,6 +623,7 @@ public sealed partial class ScriniaMcpTools
         Dictionary<string, string[]>? attributeFilter = null,
         CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         if (string.IsNullOrWhiteSpace(query))
             return ResponseBuilder.Error(
                 "search requires 'query'.",
@@ -645,6 +668,7 @@ public sealed partial class ScriniaMcpTools
         [Description("Optional topic names to exclude (e.g. ['plan', 'task', 'project', 'learn'] to hide planning namespaces). An empty array behaves the same as omitting it.")] string[]? excludeTopics = null,
         CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         try
         {
             return (await List(scopes, mode ?? "summary", offset, limit, excludeTopics, cancellationToken)).ToYaml();
@@ -765,6 +789,7 @@ public sealed partial class ScriniaMcpTools
         [Description("Memory path (e.g. '/findings/SEC-001', '/skill/qa', '~scratch').")] string? path,
         CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         if (string.IsNullOrWhiteSpace(path))
             return ResponseBuilder.Error(
                 "forget requires 'path'.",
@@ -815,6 +840,7 @@ public sealed partial class ScriniaMcpTools
         [Description("Keep only the N most recent chunks. 0 (default) merges all into one.")] int keepRecent = 0,
         CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         if (string.IsNullOrWhiteSpace(path))
             return ResponseBuilder.Error(
                 "compact requires 'path'.",
@@ -866,6 +892,7 @@ public sealed partial class ScriniaMcpTools
         [Description("Optional reason for the link, shown only in this call's response text — not persisted on either memory.")] string? reason = null,
         CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         if (string.IsNullOrWhiteSpace(path))
             return ResponseBuilder.Error(
                 "link requires 'path'.",
@@ -919,6 +946,7 @@ public sealed partial class ScriniaMcpTools
         "Call restore to refresh context after a long gap.")]
     public async Task<string> MemoryRestore(CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         try
         {
             return (await Restore(cancellationToken)).ToYaml();

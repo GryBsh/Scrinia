@@ -20,21 +20,26 @@ namespace Scrinia.Mcp;
 [McpServerResourceType]
 public sealed class ScriniaMcpResources
 {
-    [McpServerResource(
-        UriTemplate = "scrinia://memory/{name}",
-        Name = "scrinia-memory",
-        MimeType = "text/markdown"),
-     Description("Read a stored Scrinia memory by its name/path (as shown by list, " +
-                 "e.g. 'session-notes' or '/api/auth-flow').")]
-    public static async Task<string> ReadMemory(
-         [Description("Memory name or qualified path to read.")] string? name,
-        CancellationToken cancellationToken = default)
+    internal const string Template = "scrinia://memory/{name}";
+    internal const string ResourceName = "scrinia-memory";
+    internal const string MimeType = "text/markdown";
+    internal const string ResourceDescription = "Read a stored Scrinia memory by its name/path (as shown by list, " +
+        "e.g. 'session-notes' or '/api/auth-flow').";
+    internal const string NameDescription = "Memory name or qualified path to read.";
+
+    [McpServerResource(UriTemplate = Template, Name = ResourceName, MimeType = MimeType), Description(ResourceDescription)]
+    public static Task<string> ReadMemory(
+        [Description(NameDescription)] string? name,
+        CancellationToken cancellationToken = default) =>
+        ReadMemory(MemoryStoreContext.Current, name, cancellationToken);
+
+    internal static async Task<string> ReadMemory(IMemoryStore? store, string? name, CancellationToken cancellationToken)
     {
         if (!ScriniaMcpTools.TryParseLogicalAddress(name, out var address, out var addressError))
             throw new McpException($"[{addressError.ErrorCode}] {addressError.Error}");
 
-        var store = MemoryStoreContext.Current
-            ?? throw new InvalidOperationException("No memory store configured for this request.");
+        if (store is null)
+            throw new InvalidOperationException("No memory store configured for this request.");
 
         // Same resolution + decode path as the show/recall tool: resolve to the NMP/2 artifact,
         // then decode to the original UTF-8 text. Translate a missing memory into a clean MCP error

@@ -26,6 +26,7 @@ public sealed partial class ScriniaMcpTools
         [Description("Max rows for the entities list / profile timeline (default 50).")] int limit = 50,
         CancellationToken cancellationToken = default)
     {
+        using var operation = EnterOperation(ref cancellationToken);
         try
         {
             return (await FactsResponse(op, entity, entities, key, scopes, excludeTopics, limit, cancellationToken)).ToYaml();

@@ -7,7 +7,7 @@ namespace Scrinia.Mcp;
 
 public sealed partial class ScriniaMcpTools
 {
-    internal static McpResponse? CheckPersonaAuthoring(string operation, MemoryAddress address,
+    internal McpResponse? CheckPersonaAuthoring(string operation, MemoryAddress address,
         CancellationToken ct, MemoryAddress? destination = null)
     {
         if (!RetiredPersonaPolicy.ForbidsAuthoring(operation, address, destination)) return null;
@@ -110,7 +110,7 @@ public sealed partial class ScriniaMcpTools
             // The shared factory suppresses first-use layout migration but uses the normal
             // recovery-checked artifact reader. Keep unrelated legacy trees in place on recall.
             using var nonMigrating = store is FileMemoryStore && StoreLayoutMigration.NeedsMigration(store.WorkspaceRoot)
-                ? FileMemoryStore.CreateShared(store.WorkspaceRoot) : null;
+                ? FileMemoryStore.CreateShared(store.WorkspaceRoot, _services?.BackgroundWork ?? BackgroundWork.LegacyGroup) : null;
             content = (await LoadRawAgentAsync(nonMigrating ?? store, Path.GetFileNameWithoutExtension(source.BodyPath),
                 null, null, cancellationToken))?.Body;
         }
@@ -125,7 +125,7 @@ public sealed partial class ScriniaMcpTools
 
         McpResponse Loaded(LegacyPersonaMember member, string text)
         {
-            SessionBudget.RecordAccess(member.Address.Value, text.Length);
+            Budget.RecordAccess(member.Address.Value, text.Length);
             var response = matches.Length > 1
                 ? ResponseBuilder.SuccessWithWarning(text).WithInfo(LegacyPersonaInventory.Retired, LegacyPersonaInventory.Overlap)
                 : ResponseBuilder.Success(text).WithInfo(LegacyPersonaInventory.Retired);
@@ -133,11 +133,11 @@ public sealed partial class ScriniaMcpTools
         }
     }
 
-    internal McpResponse ListAgents()
+    internal McpResponse ListAgents(CancellationToken cancellationToken)
     {
         var store = CurrentStore;
-        using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: false, CancellationToken.None);
-        var groups = LegacyPersonaInventory.Enumerate(store, lease, CancellationToken.None)
+        using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: false, cancellationToken);
+        var groups = LegacyPersonaInventory.Enumerate(store, lease, cancellationToken)
             .GroupBy(member => member.Address.Value, StringComparer.OrdinalIgnoreCase);
         var lines = new List<string> { LegacyPersonaInventory.Retired };
         foreach (var group in groups)

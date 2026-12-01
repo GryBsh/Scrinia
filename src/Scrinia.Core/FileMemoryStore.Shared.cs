@@ -4,12 +4,15 @@ namespace Scrinia.Core;
 
 public sealed partial class FileMemoryStore
 {
-    internal static FileMemoryStore CreateShared(string root) => new(root)
-    {
-        // Legacy namespaces belong to the shared authoritative tree. Shared operations never
-        // opt into the local store's automatic layout migration, including during mutation.
-        _layoutChecked = true
-    };
+    internal static FileMemoryStore CreateShared(string root) => CreateShared(root, BackgroundWork.LegacyGroup);
+
+    internal static FileMemoryStore CreateShared(string root, BackgroundWorkGroup backgroundWork) =>
+        new(root, null, null, null, backgroundWork)
+        {
+            // Legacy namespaces belong to the shared authoritative tree. Shared operations never
+            // opt into the local store's automatic layout migration, including during mutation.
+            _layoutChecked = true
+        };
 
     internal WorkspaceLease EnterSharedRead(CancellationToken ct = default)
     {

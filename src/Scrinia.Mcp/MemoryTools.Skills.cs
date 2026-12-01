@@ -370,7 +370,7 @@ public sealed partial class ScriniaMcpTools
 
     /// <summary>Create a reusable specialist skill prompt and persist as .scrinia/skills/{name}.md.</summary>
     /// <summary>Create a reusable specialist skill prompt and persist as .scrinia/skills/{name}.md.</summary>
-    internal static async Task<McpResponse> SkillCreate(
+    internal async Task<McpResponse> SkillCreate(
         [Description("Skill name slug (e.g. 'api-reviewer', 'auth-researcher').")] string name,
         [Description("Built-in scaffold: researcher, reviewer, domain-expert, or custom.")] string scaffold,
         [Description("Additional context or instructions to embed in the prompt.")] string? instructions = null,
@@ -483,7 +483,7 @@ public sealed partial class ScriniaMcpTools
         }
     }
 
-    internal static async Task<McpResponse> AppendSkillAsync(
+    internal async Task<McpResponse> AppendSkillAsync(
         string name, string[] content, CancellationToken cancellationToken, bool createIfMissing = false, string? description = null)
     {
         var store = CurrentStore;
@@ -551,7 +551,7 @@ public sealed partial class ScriniaMcpTools
     /// <see cref="SkillCreate"/> archives before it overwrites, so a mistaken forget of
     /// hand-authored instructions is recoverable from the workspace.</para>
     /// </summary>
-    internal static Task<McpResponse> SkillDelete(
+    internal Task<McpResponse> SkillDelete(
         [Description("Skill name to forget (e.g. 'api-reviewer').")] string name,
         CancellationToken cancellationToken = default)
     {
@@ -619,7 +619,7 @@ public sealed partial class ScriniaMcpTools
     }
 
     /// <summary>List or load stored specialist skills.</summary>
-    internal static Task<McpResponse> SkillLoad(
+    internal Task<McpResponse> SkillLoad(
         [Description("Skill name to load (e.g. 'api-reviewer'). Omit to list all skills.")] string? name = null,
         [Description("Set to true to show both built-in and override side-by-side for merging.")] bool withBuiltin = false,
         CancellationToken cancellationToken = default)

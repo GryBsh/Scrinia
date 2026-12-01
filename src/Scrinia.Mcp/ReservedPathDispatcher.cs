@@ -119,19 +119,19 @@ internal sealed class ReservedPathDispatcher
         switch (operation)
         {
             case ReservedPathOperation.Read:
-                return await ScriniaMcpTools.SkillLoad(
+                return await _tools.SkillLoad(
                     string.IsNullOrWhiteSpace(subject) ? null : subject,
                     request.WithBuiltin,
                     cancellationToken);
             case ReservedPathOperation.List:
             case ReservedPathOperation.Search:
-                return await ScriniaMcpTools.SkillLoad(null, request.WithBuiltin, cancellationToken);
+                return await _tools.SkillLoad(null, request.WithBuiltin, cancellationToken);
             case ReservedPathOperation.Write:
                 return await WriteSkillAsync(subject, request, cancellationToken);
             case ReservedPathOperation.Append:
                 return await AppendSkillAsync(subject, request, cancellationToken);
             case ReservedPathOperation.Delete:
-                return await ScriniaMcpTools.SkillDelete(subject, cancellationToken);
+                return await _tools.SkillDelete(subject, cancellationToken);
             default:
                 return Forbidden(operation, ReservedPathKind.Skill);
         }
@@ -148,16 +148,16 @@ internal sealed class ReservedPathDispatcher
         {
             case ReservedPathOperation.Read:
                 return string.IsNullOrWhiteSpace(subject)
-                    ? _tools.ListAgents()
+                    ? _tools.ListAgents(cancellationToken)
                     : await _tools.ReadAgentAsync(subject, cancellationToken);
             case ReservedPathOperation.List:
             case ReservedPathOperation.Search:
-                return _tools.ListAgents();
+                return _tools.ListAgents(cancellationToken);
             case ReservedPathOperation.Write:
             case ReservedPathOperation.Append:
                 if (request.Content is not { Length: > 0 })
                     return ResponseBuilder.Error("A reserved-path write requires non-empty content.", ErrorCodes.InvalidParameter);
-                return ScriniaMcpTools.CheckPersonaAuthoring(
+                return _tools.CheckPersonaAuthoring(
                     operation == ReservedPathOperation.Write ? "store" : "append", address, cancellationToken)!;
             case ReservedPathOperation.Delete:
                 return await _tools.DeleteAgentAsync(subject, cancellationToken);
@@ -166,7 +166,7 @@ internal sealed class ReservedPathDispatcher
         }
     }
 
-    private static async Task<McpResponse> WriteSkillAsync(
+    private async Task<McpResponse> WriteSkillAsync(
         string subject, ReservedPathRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(subject))
@@ -174,10 +174,10 @@ internal sealed class ReservedPathDispatcher
         if (request.Content is not { Length: > 0 })
             return ResponseBuilder.Error("A reserved-path write requires non-empty content.", ErrorCodes.InvalidParameter);
 
-        return await ScriniaMcpTools.SkillCreate(subject, "custom", string.Join("\n\n", request.Content), null, request.Description, cancellationToken);
+        return await _tools.SkillCreate(subject, "custom", string.Join("\n\n", request.Content), null, request.Description, cancellationToken);
     }
 
-    private static async Task<McpResponse> AppendSkillAsync(
+    private async Task<McpResponse> AppendSkillAsync(
         string subject, ReservedPathRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(subject))
@@ -185,7 +185,7 @@ internal sealed class ReservedPathDispatcher
         if (request.Content is not { Length: > 0 })
             return ResponseBuilder.Error("A reserved-path append requires non-empty content.", ErrorCodes.InvalidParameter);
 
-        return await ScriniaMcpTools.AppendSkillAsync(subject, request.Content, cancellationToken, request.CreateIfMissing, request.Description);
+        return await _tools.AppendSkillAsync(subject, request.Content, cancellationToken, request.CreateIfMissing, request.Description);
     }
 
     private static McpResponse Forbidden(ReservedPathOperation operation, ReservedPathKind kind) =>
