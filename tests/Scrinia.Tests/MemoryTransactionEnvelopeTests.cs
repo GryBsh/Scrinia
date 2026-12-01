@@ -75,25 +75,8 @@ internal static class CompactEnvelopeFixture
         var tools = new ScriniaMcpTools();
         await tools.Remember(["old one", "old two"], MemoryAddress.Parse("/b1/compact-warning"));
 
-        string? operationId = null;
-        var prior = FileMemoryStore.WholeMemoryFaultInjector;
-        FileMemoryStore.WholeMemoryFaultInjector = (point, id) =>
-        {
-            if (point != WholeMemoryFaultPoint.ArchiveCleanup || operationId is not null)
-                return null;
-
-            operationId = id;
-            return new IOException("injected archive cleanup failure");
-        };
-        try
-        {
-            McpResponse response = await tools.Compact(MemoryAddress.Parse("/b1/compact-warning"));
-            return (response, operationId);
-        }
-        finally
-        {
-            FileMemoryStore.WholeMemoryFaultInjector = prior;
-        }
+        return await ArchiveCleanupFailureFixture.InvokeAsync(
+            () => tools.Compact(MemoryAddress.Parse("/b1/compact-warning")));
     }
 }
 

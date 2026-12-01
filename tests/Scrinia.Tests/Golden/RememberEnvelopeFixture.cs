@@ -61,27 +61,9 @@ internal static class RememberEnvelopeFixture
         await tools.Remember(["existing memory"], MemoryAddress.Parse("/b1/remember-warning"),
             actionLabel: ActionLabel);
 
-        // Capture the transaction ID at the same boundary where archive cleanup fails.
-        string? operationId = null;
-        var prior = FileMemoryStore.WholeMemoryFaultInjector;
-        FileMemoryStore.WholeMemoryFaultInjector = (point, id) =>
-        {
-            if (point != WholeMemoryFaultPoint.ArchiveCleanup || operationId is not null)
-                return null;
-
-            operationId = id;
-            return new IOException("injected archive cleanup failure");
-        };
-        try
-        {
-            McpResponse response = await tools.Remember(["second write with cleanup pending"],
-                MemoryAddress.Parse("/b1/remember-warning"), actionLabel: ActionLabel);
-            return (response, operationId);
-        }
-        finally
-        {
-            FileMemoryStore.WholeMemoryFaultInjector = prior;
-        }
+        return await ArchiveCleanupFailureFixture.InvokeAsync(() => tools.Remember(
+            ["second write with cleanup pending"], MemoryAddress.Parse("/b1/remember-warning"),
+            actionLabel: ActionLabel));
     }
 
     private static async Task<McpResponse> DriveRecoveryRequiredAsync()
