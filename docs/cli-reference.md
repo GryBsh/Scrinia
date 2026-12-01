@@ -127,7 +127,7 @@ use `MemoryAddress.Parse(raw)` or `MemoryAddress.TryParse(raw, out address, out 
 the validated typed address used by store-facing APIs.
 
 `scri store --json` emits `name`, `originalBytes`, and `message`; do not rely on `chunkCount`.
-Successful ordinary, `/skill/name`, and `/agent/name` writes report the persisted identity
+Successful ordinary and `/skill/name` writes report the persisted identity
 without a post-commit response-projection failure. Ordinary stored spelling is preserved;
 reserved names report their canonical reserved path. Warnings and recovery errors keep their
 status, operation/recovery metadata, and stable code.
@@ -218,11 +218,11 @@ scri append session-notes ./more.md
 echo "another paragraph" | scri append session-notes
 ```
 
-If an ordinary target memory does not exist, `append` creates a single-chunk memory. Missing
-`/skill/name` and `/agent/name` targets return `NOT_FOUND`; an existing embedded built-in skill
-can be promoted to a disk override.
+If an ordinary target memory does not exist, `append` creates a single-chunk memory. A missing
+`/skill/name` target returns `NOT_FOUND`. Appending to an embedded built-in skill creates a disk
+override. Appending under `/agent/` is retired and returns `RESERVED_PATH_OPERATION_FORBIDDEN`.
 
-Reserved append reads the complete body under the entity lock, including text beyond response
+Skill append reads the complete body under the entity lock, including text beyond response
 display caps. It appends without repeating skill scaffolds, preserves curated/unknown metadata,
 and archives the complete prior body and metadata. Serial concurrent appends retain both
 suffixes. Skill lookup is disk override, then embedded built-in; legacy NMP/2 skills are not a
@@ -316,14 +316,14 @@ Omit `--batch-size` to use the configured value. Reuse the returned opaque conti
 
 ### scri restore
 
-Restore saved agent context: the AI assistant's persona, patterns, today's session log, and available skills.
+Resume workspace context with patterns, the latest checkpoint, today's session log, and available skills.
 
 ```bash
 scri restore [--workspace-root <path>] [--hook [--client codex|claude|opencode|copilot]] [--json]
 ```
 
 Use `--hook` for the SessionStart hook payload. With `--hook`, `--client` tailors that payload for the named supported client.
-This command restores agent context, not transaction evidence or filesystem backups.
+For transaction evidence and filesystem backups, use the [recovery guidance](troubleshooting.md#bundle-recovery-required).
 
 Maintenance handles bounded archive and terminal-evidence cleanup; it is not a universal bundle
 journal repair. File-entity cleanup verifies committed existence as well as bytes. Unexpected
@@ -343,6 +343,8 @@ owned by this attempt. A detected destination change or unproven compensation re
 evidence and reports its paths; preserve it for investigation. Denied cleanup after proven
 publication can leave owned sibling files while export remains successful. External writers can
 still race between the final ownership check and filesystem mutation.
+
+Even an export of all topics omits `versions/`. For a complete filesystem backup, stop all writers and back up the workspace, including `.scrinia/` and its version history. See [legacy persona access and backups](troubleshooting.md#legacy-persona-access).
 
 ```bash
 scri bundle export <topics> [--workspace-root <path>] [-o filename]
@@ -458,7 +460,7 @@ require network access. Optional HTTP providers use their configured endpoint.
 Wires scrinia into the user's existing agent CLI sessions. Clients with hook configuration get
 two hooks:
 
-- **SessionStart** → `scri restore` — primes context (profile, patterns, today's session log) when the agent starts a session.
+- **SessionStart** → `scri restore` — surfaces patterns, the latest checkpoint, today's session log, and available skills.
 - **UserPromptSubmit** → `scri hint` — emits a one-line "relevant memories exist" marker before the agent processes each user prompt.
 
 `SessionEnd` is no longer installed. The previous SessionEnd hook ran
@@ -936,11 +938,13 @@ Memory paths are free-form, but a small set of namespaces have first-class behav
 | Path | Purpose |
 |------|---------|
 | `/skill/...` | Reusable specialist prompts (built-in or override). Routed through `recall` (load/list) and `remember` (create/override) to disk under `.scrinia/skills/`. |
-| `/agent/...` | AI assistant persona and behavioral instructions (`.scrinia/agent/{name}.md` with sidecar metadata). Store user facts in ordinary memory paths such as `/people/user/travel`. |
+| `/agent/...` | Access to existing legacy persona records. |
 | `/patterns/...` | Recurring patterns and conventions. |
 | `/sessions/...` | Session logs by date. |
 | `/checkpoint/...` | State snapshots. |
 | `/temp/...` | Ephemeral — an alias for `~subject`; both spell the same memory. **Not available from the CLI.** |
+
+Configure assistant behavior in your harness. Store user facts in ordinary memory paths such as `/people/user/travel`. Use `scri show /agent/name` to read an existing legacy persona. Authoring under `/agent/` is retired. See [legacy persona access and deletion](troubleshooting.md#legacy-persona-access).
 
 The `list` and `search` actions support an `excludeTopics` parameter to filter specific topics from the result set.
 

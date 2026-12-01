@@ -45,7 +45,8 @@ preferences, capture it:
 
 - New conventions or patterns discovered → `/patterns/{name}`.
 - Assumptions proven wrong → update or replace the memory that held the assumption.
-- User collaboration preferences → `/agent/profile` (or platform-specific user memory if you have one).
+- Durable user collaboration preferences → an ordinary path such as `/preferences/collaboration`.
+- Proposed changes to assistant behavior → review with the user before changing harness instructions.
 
 ### 5. Persist the retrospective
 

@@ -45,9 +45,9 @@ than three duplicate findings.
 
 ### 4. Update behavioral norms
 
-Review `/agent/profile` and any agent-norm memories against accumulated evidence. Do
-they still match how work actually gets done? Propose updates with reasoning — don't
-silently rewrite, since norms should stay user-reviewed.
+Review the assistant's harness instructions against accumulated evidence. Do they still match
+how work gets done? Summarize the evidence in an ordinary memory under `/findings/` or `/learn/`
+when it will help future work. Propose instruction changes with their rationale for user review.
 
 ### 5. Verify load-bearing counts
 

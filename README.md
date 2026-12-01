@@ -195,7 +195,7 @@ scri config                                 # list/get/set workspace settings
 
 # Cold-start / lifecycle
 scri guide                                  # print the agent guide (run once per session)
-scri restore                                # resume agent context (profile, patterns, session log)
+scri restore                                # resume workspace context (patterns, checkpoint, session log, skills)
 scri consolidate                            # mechanical session compaction + stale-entry report (run manually as needed)
 scri reindex                                # force rebuild of every vector file (rarely needed; auto-runs on model switch)
 
@@ -261,7 +261,7 @@ Seven skills ship with scrinia and load via `recall({ path: '/skill/{name}' })`:
 
 Projects can override any built-in by writing to `/skill/{name}` — the on-disk version takes precedence and is reusable across sessions.
 
-Plans, retrospectives, agent norms, and findings are all just memories — searchable via `search`, organized via reserved paths (`/findings/`, `/learn/`, `/agent/`, `/patterns/`, `/sessions/`). No separate database, no separate tools.
+Store plans, retrospectives, and findings in ordinary memory paths such as `/findings/`, `/learn/`, `/patterns/`, and `/sessions/`. Configure assistant behavior in your harness and keep project instructions in files such as `AGENTS.md`. Use `/agent/` only to access existing legacy persona records. See [legacy persona access and backups](docs/troubleshooting.md#legacy-persona-access).
 
 First-run Model2Vec and plugin GGUF preparation use the network to download models under
 `SCRINIA_HOME/models`. Local inference uses those downloaded files; optional HTTP providers send

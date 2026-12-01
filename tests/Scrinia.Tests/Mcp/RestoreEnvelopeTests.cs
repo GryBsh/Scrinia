@@ -1,4 +1,6 @@
 using FluentAssertions;
+using Scrinia.Core;
+using Scrinia.Core.Models;
 using Scrinia.Mcp;
 
 namespace Scrinia.Tests.Mcp;
@@ -21,6 +23,42 @@ public class RestoreEnvelopeTests
         guide.Info.Should().Contain(i => i.Contains("Skills available", StringComparison.Ordinal));
         restore.Info.Should().Contain(i => i.Contains("Skills available", StringComparison.Ordinal),
             "the same payload from a sibling tool must arrive under the same field");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GuideAndRestore_DoNotNominateStoredPersonas(bool includeMarkdown)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        const string nmpName = "nmp-persona";
+        const string nmpScope = "local:agent";
+        const string nmpBody = "Old NMP persona.";
+        await LegacyPersonaFixture.SeedLegacyAsync(TestHelpers.Store, nmpName, nmpBody);
+        string nmpFile = Path.Combine(PathRouter.ToStoreDir(nmpScope, scope.WorkspaceDir), nmpName + ".nmp2");
+        ((FileMemoryStore)TestHelpers.Store).SaveIndex([new ArtifactEntry(nmpName, new Uri(nmpFile).AbsoluteUri,
+            nmpBody.Length, 1, DateTimeOffset.UtcNow)], nmpScope);
+        if (includeMarkdown)
+            LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "markdown-persona", "Old Markdown persona.");
+
+        string today = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd");
+        string[] expectedFollowUps = ["/patterns/convention", "/checkpoint/latest", $"/sessions/{today}"];
+        var tools = Tools();
+        foreach (string path in expectedFollowUps)
+        {
+            var write = ResponseParser.Parse(await tools.MemoryRemember(path, ["Context to restore."],
+                description: "Example workspace context."));
+            write.Status.Should().Be("success");
+        }
+
+        var guide = ResponseParser.Parse(await tools.Guide());
+        var restore = ResponseParser.Parse(await tools.MemoryRestore());
+        foreach (var response in new[] { guide, restore })
+        {
+            response.FollowUp.Should().BeEquivalentTo(expectedFollowUps);
+            response.Info.Should().Contain(
+                "Skills available (7): auditor, chaos-engineer, debugger, evolutionary, onboarder, qa, self-reflector");
+        }
     }
 
     [Fact]

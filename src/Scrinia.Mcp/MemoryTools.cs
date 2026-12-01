@@ -116,7 +116,8 @@ public sealed partial class ScriniaMcpTools
         "Required reading — call at session start. Returns the agent guide AND auto-restores " +
         "workspace context (available skills, recent sessions, patterns) so you have everything " +
         "needed for the session in one tool call. If maintaining project instructions, record Scrinia usage " +
-        "in a file such as AGENTS.md. That instruction file is distinct from the /agent/ persona namespace.")]
+        "in a workspace file such as AGENTS.md. Configure assistant behavior in your harness. " +
+        "Use /agent/ only to access legacy records.")]
     public async Task<string> Guide(CancellationToken cancellationToken = default)
     {
         string guideContent = EmbeddedPrompts.LoadGuide()
@@ -213,8 +214,8 @@ public sealed partial class ScriniaMcpTools
     [McpServerTool(Name = "remember"), Description(
         "Add chunks to a memory at a path, creating it if missing. Otherwise, append every supplied chunk and preserve existing content. " +
         "Every call requires a description of the whole resulting memory, replacing its previous description even on append; keep detailed evidence in content. Send only new chunks. Set replace: true only for an intentional complete replacement after recalling what must survive. Store facts about people, their preferences, and past events under ordinary " +
-        "paths such as /people/user/travel. Reserve /agent/ for the AI assistant's own persona and behavior, " +
-        "not the human user's profile. Preserve explicitly stated details of the facts you store, including dates, durations, " +
+        "paths such as /people/user/travel. Use /skill/ for reusable specialist prompts and your harness configuration " +
+        "for assistant behavior. The /agent/ namespace is for legacy access only. Preserve explicitly stated details of the facts you store, including dates, durations, " +
         "quantities, and units. Keep source context and qualifiers attached to facts; distinguish plans, completed actions, and uncertainty without inventing relationships. Corrections should identify the earlier claim and what supersedes it, with date and reason where known. Preserve useful history and quote a short source clause when paraphrasing could change its meaning. Content is an array — each element becomes one self-contained, independently " +
         "retrievable chunk. attributes is a map of typed facets that link and filter memories " +
         "(e.g. person/org/topic/file/review); keywords are the distinctive terms and query phrasings " +
@@ -224,8 +225,8 @@ public sealed partial class ScriniaMcpTools
         "content: ['Login accepts an unchecked redirect target; proposed fix: allowlist redirect destinations.'], attributes: { org: ['acme'], topic: ['auth'] }, " +
         "keywords: ['oauth flow', 'token refresh'] }).")]
     public async Task<string> MemoryRemember(
-        [Description("Ordinary memory path (e.g. '/people/user/travel', '/preferences/food', '/findings/SEC-001'). " +
-                     "/agent/ is reserved for the AI assistant's persona, not facts about the user.")] string? path,
+        [Description("Memory path (e.g. '/people/user/travel', '/findings/SEC-001', or '/skill/qa' for an override). " +
+                     "/agent/ is for legacy access only.")] string? path,
         [Description("Content array — each element becomes one independently retrievable chunk. Everything " +
                      "below follows one rule: extraction reads all of the text except inside a properly " +
                      "closed fenced code block (```) — YAML frontmatter and inline `code` spans are read as " +
@@ -529,7 +530,8 @@ public sealed partial class ScriniaMcpTools
 
     [McpServerTool(Name = "recall"), Description(
         "Read a memory by path, optionally one chunk. Responses may be truncated; use offset/limit to page oversized ordinary memories without changing them. " +
-        "Example: recall({ path: '/findings/SEC-001' }), or recall({ path: '/skill/qa' }) to load a skill.")]
+        "Example: recall({ path: '/findings/SEC-001' }), or recall({ path: '/skill/qa' }) to load a skill. " +
+        "Read an existing legacy /agent/ record by path or pass /agent/ to list legacy personas.")]
     public async Task<string> MemoryRecall(
         [Description("Memory path (e.g. '/findings/SEC-001', '/skill/qa', '/api/auth-flow'). '/skill/' alone lists available skills.")] string? path,
         [Description("Optional 1-based chunk index to retrieve a single chunk.")] int? chunk = null,
@@ -756,7 +758,7 @@ public sealed partial class ScriniaMcpTools
     [McpServerTool(Name = "forget"), Description(
         "Delete a memory by path. A '/skill/{name}' path deletes the stored skill file; a built-in " +
         "skill is not a file here and cannot be deleted, so forget says so rather than reporting " +
-        "NOT_FOUND. " +
+        "NOT_FOUND. An unambiguous legacy /agent/ record in the current layout can also be deleted. " +
         "Example: forget({ path: '/temp/scratch' }), or forget({ path: '/skill/qa' }) to drop a " +
         "stored skill.")]
     public async Task<string> MemoryForget(
@@ -912,9 +914,9 @@ public sealed partial class ScriniaMcpTools
     }
 
     [McpServerTool(Name = "restore"), Description(
-        "Resume workspace context — the AI assistant's persona, patterns, today's session log, available skills, " +
-        "unresolved merge conflicts. Usually unnecessary because guide() folds this in at session start; " +
-        "call this mid-session to refresh after a long gap.")]
+        "Resume workspace context with patterns, the latest checkpoint, today's session log, available skills, " +
+        "and warnings about unresolved merge conflicts. The guide includes this context at session start. " +
+        "Call restore to refresh context after a long gap.")]
     public async Task<string> MemoryRestore(CancellationToken cancellationToken = default)
     {
         try

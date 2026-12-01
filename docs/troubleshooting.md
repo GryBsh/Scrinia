@@ -10,8 +10,7 @@ on other platforms.
 ### Strict migration error codes
 
 Strict safety failures are stable across CLI and MCP. Correct `MALFORMED_ADDRESS` or
-`SCOPE_CONTAINMENT_FORBIDDEN` by using a canonical logical address; use the supported lifecycle
-when `/skill/...` or `/agent/...` returns `RESERVED_PATH_OPERATION_FORBIDDEN`.
+`SCOPE_CONTAINMENT_FORBIDDEN` by using a canonical logical address. For `RESERVED_PATH_OPERATION_FORBIDDEN`, check the supported operations for [skills](getting-started.md#reserved-paths) or [legacy personas](#legacy-persona-access).
 
 Bundle validation returns `INVALID_BUNDLE` before mutation. `BUNDLE_IMPORT_FAILED` means either
 refusal before mutation (for example, prior-state journal capacity) or a failed publication with
@@ -175,6 +174,27 @@ ls "$SCRINIA_HOME/plugins"        # List installed plugins under SCRINIA_HOME
 
 ## Memory Issues
 
+### Legacy persona access
+
+Configure assistant behavior in your harness and keep project instructions in a workspace file such
+as `AGENTS.md`. Use `/agent/` only to access existing legacy records. Call
+`recall({ path: '/agent/' })` to list local records and pass a specific address to read one. From
+the CLI, use `scri show /agent/name` to read a record.
+
+- Local access covers existing Markdown, current-layout NMP/2, and supported pre-v3 NMP/2 records
+  in place. When a single Markdown body shares an address with NMP/2, recall prefers Markdown and
+  warns of the overlap. Deletion of a colliding address returns `LEGACY_PERSONA_CONFLICT`.
+- `forget` can delete an unambiguous current-layout Markdown or NMP/2 record. For a record found
+  only in a pre-v3 layout, it returns `NOT_SUPPORTED`. Back up the complete workspace before
+  resolving an old layout or collision manually.
+- Shared read, search, and inventory exclude pre-v3 NMP/2 records. A historical peer can still
+  block deletion of a visible record at the same address. The collision error omits the hidden
+  file's details.
+
+For a complete filesystem backup, stop all writers and copy the affected workspace or shared
+base, including `.scrinia/` and its `versions/` directories. Even a bundle export of all topics
+omits `versions/`.
+
 ### Version bloat in .scrinia/memories/{scope}/versions/
 
 Every write to an existing memory archives the previous version — `store`, `append` and
@@ -253,7 +273,7 @@ the embedded guide remain available.
    upgrading alone does not convert unknown evidence.
 
 Direct evidence edits are not an automatic repair procedure. There is no dedicated bundle
-recovery command. `scri restore` restores agent context, `scri reindex` rebuilds derived vectors,
+recovery command. `scri restore` resumes workspace context, `scri reindex` rebuilds derived vectors,
 and `scri maintenance` handles its documented bounded cases. Maintenance does not universally
 repair bundle journals. Committed file-entity cleanup checks expected absence separately from
 an empty file; unexpected entries and unprovable inspection retain evidence. New scope mutations
@@ -296,7 +316,7 @@ the retention logic.
 |---|---|---|---|
 | NMP/2 memory body | `{scope}/{name}.nmp2` | `{scope}/versions/{name}_{ts}.nmp2` plus its `.meta.json` | Capped at 10 newest per memory (oldest archives auto-deleted on each overwrite). |
 | Skill markdown (`/skill/*`) | `.scrinia/skills/{name}.md` | `.scrinia/skills/versions/{name}_{ts}.md` | Unbounded — every prior version is retained until you prune manually. |
-| Agent config markdown (`/agent/*`) | `.scrinia/agent/{name}.md` | `.scrinia/agent/versions/{name}_{ts}.md` | Unbounded — every prior version is retained until you prune manually. |
+| Legacy persona Markdown (`/agent/*`) | `.scrinia/agent/{name}.md` | `.scrinia/agent/versions/{name}_{ts}.md` | Existing rollback history from older writes. |
 
 `{ts}` is `yyyyMMdd-HHmmss-fff` for an NMP/2 archive, and a `-2`, `-3` … suffix is appended if that
 millisecond is already taken. An archive is never overwritten: two writes to the same memory inside
@@ -310,7 +330,7 @@ The `versions/` directories are gitignored by default (`.scrinia/.gitignore` inc
 `**/versions/`) so they don't pollute commits. Bundles produced by `scri bundle export` do not
 include `versions/`. Bundle export is a CLI command; it is not an MCP operation.
 
-**Manual prune** for skill and agent rollback history (NMP/2 history is already self-managing):
+**Manual prune** for skill rollback history (NMP/2 history is already self-managing):
 
 ```sh
 # Keep the 5 newest skill rollback snapshots per skill name
@@ -319,9 +339,7 @@ for f in $(ls .scrinia/skills/versions/ | sed 's/_[0-9]*-[0-9]*\.md//' | sort -u
 done
 ```
 
-The equivalent for `agent/versions/` is the same with the directory swapped. Pruning rollback
-history is safe — only the currently-active file is read at load time; archived copies exist solely
-for human recovery.
+Skill loading uses the active file. Archived skill versions are kept for manual recovery.
 
 ## Shared tracking policy drift
 

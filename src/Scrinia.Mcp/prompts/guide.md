@@ -2,7 +2,7 @@
 
 Scrinia provides persistent, workspace-scoped memory and reusable skill prompts through MCP tools. Use it to carry useful context between sessions: personal preferences, research evidence, plans, decisions, past events, and technical knowledge. Persistent memories live in the workspace's `.scrinia/` directory. Who can read them and whether they are shared depends on the workspace and its configured workflow.
 
-Call `guide()` once at session start. It also restores available workspace context. After context loss, use `restore()`. If you maintain project instructions, record the relevant usage conventions in a file such as `AGENTS.md`; that filesystem document is separate from the `/agent/` memory namespace.
+Call `guide()` once at session start. It also restores available workspace context. After context loss, use `restore()`. Configure assistant behavior in your harness. Record project instructions and Scrinia usage conventions in a workspace file such as `AGENTS.md`.
 
 ## When to remember
 
@@ -20,7 +20,7 @@ A memory is content at a logical path such as `/research/urban-trees`, `/people/
 
 Persistent addresses use `/topic/name` (or a bare name at the tool boundary). Ephemeral addresses use `~name`; `/temp/name` is an alias. These are logical addresses, not filesystem paths. Do not pass URIs or drive-letter paths.
 
-Store human-user facts, preferences, relationships, and events in ordinary memory paths. Reserve `/agent/...` for the AI assistant's own persona, role, and behavioral instructions. Reserve `/skill/...` for reusable specialist prompts.
+Store human-user facts, preferences, relationships, and events in ordinary memory paths. Use `/skill/...` for reusable specialist prompts. The `/agent/` namespace is for legacy access only.
 
 ### Append or replace deliberately
 
@@ -104,7 +104,7 @@ Creates or appends by default; `replace: true` replaces all content. `content` i
 
 Reads a memory or one **1-based** chunk, for example `recall({ path: '/projects/website/launch', chunk: 2 })`. Use paths returned by search or list when discovering existing memories; if a path is not found, discover the actual path rather than guessing variants.
 
-For an oversized ordinary memory or chunk, use `offset: 0, limit: 4096` and follow the returned next offset until all needed content is read. Offsets count UTF-16 characters within the selected content; page boundaries preserve Unicode surrogate pairs. Paging leaves stored content unchanged. Read pages from an unchanged memory and restart if it changes. Skill and agent files do not support paging. `compact` joins chunks; it does not summarize or shrink their text.
+For an oversized ordinary memory or chunk, use `offset: 0, limit: 4096` and follow the returned next offset until all needed content is read. Offsets count UTF-16 characters within the selected content; page boundaries preserve Unicode surrogate pairs. Paging leaves stored content unchanged. Read pages from an unchanged memory and restart if it changes. Skill prompts and legacy persona records use plain recall without `offset` or `limit`. `compact` joins chunks; it does not summarize or shrink their text.
 
 ### search
 
@@ -141,7 +141,7 @@ These are queries over stored attributes, not independent verification of the un
 - `forget({ path })` deletes a memory.
 - `compact({ path, keepRecent? })` joins chunks; the default keeps all content.
 - `link({ path, destination, reason? })` creates a bidirectional link.
-- `restore()` reloads the assistant persona, patterns, today's session log, available skills, and unresolved conflicts.
+- `restore()` surfaces patterns, the latest checkpoint, today's session log, available skills, and warnings about unresolved conflicts.
 - `guide()` returns this guide and restores context in one call.
 
 ### Attributes and keywords
@@ -166,7 +166,7 @@ Keywords supply distinctive terms and likely search phrasings. Scrinia also deri
 | Path | Purpose |
 |------|---------|
 | `/skill/...` | Reusable specialist prompts |
-| `/agent/...` | AI assistant persona and behavioral instructions |
+| `/agent/...` | Access to existing legacy persona records |
 | `/patterns/...` | Recurring patterns and conventions |
 | `/findings/...` | Findings and reviews |
 | `/learn/...` | Lessons and retrospectives |
@@ -174,13 +174,19 @@ Keywords supply distinctive terms and likely search phrasings. Scrinia also deri
 | `/checkpoint/...` | State snapshots for resuming work |
 | `/temp/...` or `~name` | Ephemeral memory that dies with the server process |
 
-`/skill/`, `/agent/`, and ephemeral paths have special storage or operation rules. Other topic names are organizational conventions, with some included in restored context. Unsupported operations on special paths fail explicitly.
+Other topic names are organizational conventions. Workspace restore selects from patterns, checkpoints, and session logs.
 
 Load a skill with `recall({ path: '/skill/qa' })`; list skills with `recall({ path: '/skill/' })`.
 
 Built-ins: `auditor`, `qa`, `debugger`, `chaos-engineer`, `onboarder`, `evolutionary`, `self-reflector`. These include software-focused helpers; use the ones relevant to the task.
 
 Project overrides live in `.scrinia/skills/{name}.md` and take precedence over embedded built-ins. Compare both with `recall({ path: '/skill/qa', withBuiltin: true })`. To save a complete override, call `remember` with its description, complete prompt, and `replace: true`. Recall the existing skill first and retain any instructions that must survive.
+
+### Legacy persona access
+
+Use `recall({ path: '/agent/' })` to inventory legacy records and `recall` with a specific path to read one. If multiple representations overlap, recall may prefer Markdown and report a warning. Deletion requires an unambiguous current-layout record. Supported pre-v3 NMP records can be read and inventoried locally, but `forget` returns `NOT_SUPPORTED` for those historical records. Shared access excludes pre-v3 records, though a historical peer can block deletion at the same address.
+
+Before resolving a collision or historical record manually, stop writers and back up the complete filesystem store, including `versions/`. Even a bundle export of all topics omits version history. See `docs/troubleshooting.md` for details.
 
 ### Responses and recovery
 

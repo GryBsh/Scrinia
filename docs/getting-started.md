@@ -137,7 +137,7 @@ through the store or plugin contracts.
 Strict migration uses stable error codes. `MALFORMED_ADDRESS` and
 `SCOPE_CONTAINMENT_FORBIDDEN` mean the logical address or scope must be corrected; Scrinia never
 sanitizes these values into a filesystem path. `RESERVED_PATH_OPERATION_FORBIDDEN` means a
-`/skill/...` or `/agent/...` operation must use that namespace's supported lifecycle.
+reserved-path operation is unsupported. See [legacy persona access](troubleshooting.md#legacy-persona-access) for operations on existing `/agent/` records.
 
 The CLI is persistent-only: its memory commands reject `~name` and `/temp/name` because each
 invocation exits immediately, so an ephemeral write could not survive. Use an MCP client connected
@@ -231,15 +231,13 @@ A small set of paths have first-class behavior; everything else is plain memory 
 | Path | Purpose |
 |------|---------|
 | `/skill/...` | Reusable specialist prompts (built-in or override). Stored at `.scrinia/skills/{name}.md`. |
-| `/agent/...` | AI assistant persona and behavioral instructions; user facts belong in ordinary memory paths such as `/people/user/travel`. |
+| `/agent/...` | Access to existing legacy persona records. |
 | `/patterns/...` | Recurring patterns and conventions. |
 | `/sessions/...` | Session logs by date (`YYYY-MM-DD`). |
 | `/checkpoint/...` | State snapshots. |
 | `/temp/...` | Ephemeral — an alias for `~subject`; both spell the same memory. |
 
-Reserved paths are not ordinary memories. Skills are loaded or overridden through `/skill/...`,
-and AI assistant personas use `/agent/...`; unsupported operations fail explicitly rather than falling
-through to the memory store.
+Use `/skill/...` to load or override a reusable specialist prompt. Store user facts in ordinary memory paths such as `/people/user/travel`. Configure assistant behavior in your harness and keep project instructions in a file such as `AGENTS.md`. See [legacy persona access and backups](troubleshooting.md#legacy-persona-access) for existing `/agent/` records.
 
 ### Search and embeddings migration
 

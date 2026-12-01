@@ -23,8 +23,9 @@ public static class ScriniaPrimer
           preferences, or events; skip it for self-contained requests.
         - `remember(...)` for useful information that should survive the session — a decision,
           preference, event, correction, finding, or open task. Read relevant evidence before relying on it.
-        - Reserved paths: `/skill/`, `/agent/`, `/patterns/`, `/findings/`, `/learn/`,
-          `/sessions/`, `/checkpoint/`, `/temp/`.
+        - Use `/skill/` for reusable prompts and ordinary paths such as `/findings/` or
+          `/sessions/` for memories. Configure assistant behavior in your harness. Use `/agent/`
+          only to access legacy records.
         - Follow the configured tracking policy and the user's sharing intent for `.scrinia/`.
           Writing a memory does not authorize committing or publishing it.
         - Supported agent hooks run `scri hint --client <host>` before commit or push (the
@@ -43,5 +44,6 @@ public static class ScriniaPrimer
         "This server provides Scrinia, persistent workspace-scoped memory. Call guide() at session " +
         "start for the full workflow. Search when prior context could affect the task; recall relevant evidence before relying on it. " +
         "Remember useful preferences, events, decisions, corrections, and open work. Follow the user's retention and sharing intent. " +
-        "Reserved paths: /skill/ /agent/ /patterns/ /findings/ /learn/ /sessions/ /checkpoint/ /temp/.";
+        "Use ordinary memory paths and /skill/ for reusable prompts. Configure assistant behavior in your harness. " +
+        "Use /agent/ only to access legacy records.";
 }

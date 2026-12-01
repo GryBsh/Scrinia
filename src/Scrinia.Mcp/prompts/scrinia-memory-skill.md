@@ -15,7 +15,7 @@ Call `guide()` once at session start for the full workflow and available workspa
 
 ## Writing and updating
 
-Use stable ordinary paths such as `/people/maria/travel`, `/research/urban-trees`, or `/projects/website/decisions`. Reserve `/agent/` for the AI assistant's persona and behavior, not human-user facts; `/skill/` holds specialist prompts. A project instruction file such as `AGENTS.md` is a separate filesystem document.
+Use stable ordinary paths such as `/people/maria/travel`, `/research/urban-trees`, or `/projects/website/decisions`. Use `/skill/` for specialist prompts. Configure assistant behavior in your harness and record project instructions in a workspace file such as `AGENTS.md`. Use `/agent/` only to access legacy records.
 
 `remember({ path, description, content: [...] })` creates a missing memory or appends every supplied chunk. Send only new chunks. Use `replace: true` only with a complete intended replacement after recalling what must survive.
 

@@ -55,24 +55,4 @@ public static class EmbeddedPrompts
 
     /// <summary>Load the guide text.</summary>
     public static string? LoadGuide() => Load("prompts/guide.md");
-
-    /// <summary>Get all built-in agent files (from embedded prompts/agent/*.md resources).</summary>
-    public static IReadOnlyDictionary<string, string> LoadAllAgentFiles()
-    {
-        var agents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        string prefix = $"{NamespacePrefix}.prompts.agent.";
-        string suffix = ".md";
-        foreach (var name in _assembly.GetManifestResourceNames())
-        {
-            if (name.StartsWith(prefix, StringComparison.Ordinal) &&
-                name.EndsWith(suffix, StringComparison.Ordinal))
-            {
-                string agentName = name[prefix.Length..^suffix.Length];
-                using var stream = _assembly.GetManifestResourceStream(name)!;
-                using var reader = new StreamReader(stream);
-                agents[agentName] = reader.ReadToEnd();
-            }
-        }
-        return agents;
-    }
 }

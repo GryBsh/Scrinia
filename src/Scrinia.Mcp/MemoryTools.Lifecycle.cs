@@ -173,7 +173,7 @@ public sealed partial class ScriniaMcpTools
         return response.WithAction("compacted");
     }
 
-    /// <summary>Resume agent context — agent profile, patterns, session log, available skills.</summary>
+    /// <summary>Resume workspace context with patterns, the latest checkpoint, today's session log, and available skills.</summary>
     internal async Task<McpResponse> Restore(CancellationToken cancellationToken)
     {
         var ctx = await BuildRestoreContextAsync(cancellationToken);
@@ -271,42 +271,10 @@ public sealed partial class ScriniaMcpTools
             catch { /* skills enumeration is best-effort */ }
         }
 
-        // Collect agent/* names for followUp — .md files first, NMP/2 fallback.
-        {
-            try
-            {
-                string agentDir = PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot);
-                bool usedMdFiles = false;
-                using (WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: false, cancellationToken))
-                {
-                    var mdFiles = !lease.CapturedAbsentWorkspace && Directory.Exists(agentDir)
-                        ? Directory.GetFiles(agentDir, "*.md") : [];
-                    if (mdFiles.Length > 0)
-                    {
-                        usedMdFiles = true;
-                        foreach (string mdFile in mdFiles)
-                        {
-                            string agentName = Path.GetFileNameWithoutExtension(mdFile);
-                            followUpNames.Add($"/agent/{agentName}");
-                        }
-                    }
-                }
-
-                if (!usedMdFiles)
-                {
-                    var (agentScope, _) = store.ResolveAddress(MemoryAddress.Parse("/agent/placeholder"));
-                    var agentEntries = store.LoadIndex(agentScope);
-                    foreach (var entry in agentEntries)
-                        followUpNames.Add($"/agent/{entry.Name}");
-                }
-            }
-            catch { /* agent scope not yet created — skip silently */ }
-        }
-
         // Collect patterns/* names for followUp
         try
         {
-                    var (patternsScope, _) = store.ResolveAddress(MemoryAddress.Parse("/patterns/placeholder"));
+            var (patternsScope, _) = store.ResolveAddress(MemoryAddress.Parse("/patterns/placeholder"));
             var patternsEntries = store.LoadIndex(patternsScope);
             foreach (var entry in patternsEntries)
                 followUpNames.Add($"/patterns/{entry.Name}");

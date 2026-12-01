@@ -51,14 +51,15 @@ after changing shared files outside it, call `shared_refresh` for the base. A mu
 `SHARED_BASE_STALE` needs a refresh before retrying.
 
 `shared_link` resolves both endpoints in the selected base. Ordinary memory links appear in
-`ref` attributes. For skills and AI assistant personas, links are stored in the Markdown file's metadata
-sidecar as a `ref` array of logical paths. Their Markdown body stays unchanged. These sidecar links
-survive restart. For skills and AI assistant personas, `shared_recall` and `shared_list` return empty
-attributes and keywords. `shared_search` and `shared_facts` do not index these links.
-`shared_search` searches ordinary memories; it also excludes skill and agent Markdown bodies.
-Use `shared_list` to discover those file entities and `shared_recall` to read them.
-The optional link reason is returned to the caller and
-is not saved.
+`ref` attributes. Skill links are stored in the Markdown file's metadata sidecar as a `ref` array of
+logical paths. The Markdown body stays unchanged and the links survive restart. `shared_search`
+and `shared_facts` omit those sidecar links. The optional link reason appears in the response only.
+
+Use `shared_list` to discover skill and legacy persona Markdown records and `shared_recall` to
+read them. For those Markdown records, both tools return empty attributes and keywords, and
+`shared_search` excludes their bodies. The `/agent/` namespace is for legacy access. Configure
+assistant behavior in your harness. For shared pre-v3 records, see the
+[legacy access and deletion limits](troubleshooting.md#legacy-persona-access).
 
 If a shared mutation reports `mutation: unknown`, call `shared_refresh` for the base, then inspect
 the affected entries before deciding whether to retry. A link may have updated only one endpoint.

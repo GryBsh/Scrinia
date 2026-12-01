@@ -4,7 +4,7 @@ Licensed under BSD-3-Clause. Copyright (c) 2026 Nick Daniels.
 
 This file is for AI coding agents (Claude Code, Cursor, Copilot, etc.). It describes what scrinia is, how the codebase is structured, what patterns to follow, and common pitfalls to avoid.
 
-**If scrinia is available as an MCP server in your session, call `guide()` once and record its usage guidance in the project's instruction file (for example, `AGENTS.md`). This filesystem document is distinct from the `/agent/` memory namespace.** The guide covers ephemeral memories, topic organization, agent-directed chunking strategies, keywords, review conditions, skills, and session recall. Use scrinia's memory tool proactively to persist knowledge as you work — that is what it is for.
+**If scrinia is available as an MCP server in your session, call `guide()` once and record its usage guidance in the project's instruction file (for example, `AGENTS.md`). Configure assistant behavior in the harness. Use the `/agent/` namespace only to access legacy records.** The guide covers ephemeral memories, topic organization, agent-directed chunking strategies, keywords, review conditions, skills, and session recall. Use scrinia's memory tool proactively to persist knowledge as you work — that is what it is for.
 
 ## What scrinia Does
 
@@ -30,7 +30,7 @@ scrinia/
       SessionBudget.cs            <- per-session token consumption tracking (AsyncLocal)
     Scrinia.Mcp/                  <- MCP tools library
       MemoryTools.cs              <- guide() + the per-verb memory tools (sealed partial)
-      MemoryTools.Core.cs         <- store/show + agent-config write
+      MemoryTools.Core.cs         <- ordinary memory storage and retrieval
       MemoryTools.Lifecycle.cs    <- bundle, compact, restore
       MemoryTools.Bundling.cs     <- export/import bundle helpers
       MemoryTools.Skills.cs       <- SkillCreate/SkillLoad + shared sidecar helpers
@@ -67,7 +67,7 @@ Ten workspace tools are exposed — `guide()`, one per memory operation, and `fa
 
 | Tool | Description |
 |------|-------------|
-| `guide()` | Returns the embedded usage guide and auto-restores workspace context (skills, recent sessions, patterns). Call once per session and record usage guidance in the project's instruction file, such as `AGENTS.md`; this does not mean storing it under `/agent/`. |
+| `guide()` | Returns the embedded usage guide and auto-restores workspace context (skills, recent sessions, patterns). Call once per session and record usage guidance in a workspace file such as `AGENTS.md`. |
 | `remember` | Add chunks to a memory, creating it when missing. Set `replace: true` for a complete replacement. `content` is a string array (one chunk per element); `attributes` are typed facets that link/filter; `keywords` are search terms. |
 | `recall` | Read a memory by path. Routes `/skill/...` paths to skill loading. |
 | `search` | Find memories by keyword or phrase; supports `pathPrefix` and `attributeFilter`. |
@@ -83,7 +83,7 @@ Skill paths are routed transparently through `recall` and `remember`:
 - `recall({ path: '/skill/' })` — list available skills.
 - `remember({ path: '/skill/{name}', description: 'Specialist instructions, scope, and usage.', content: [...], replace: true })` — create or override a skill on disk under `.scrinia/skills/{name}.md`.
 
-`restore` resumes context — the AI assistant's persona, patterns, today's session log, and the list of available skills. Follow the `followUp` list to load detailed context.
+`restore` resumes workspace context with patterns, the latest checkpoint, today's session log, and available skills. Follow the `followUp` list to load the selected memories.
 
 ## Memory content
 
@@ -145,10 +145,7 @@ as a separate read followed by an unconditional store.
 
 ### `MemoryNaming`
 
-Pure static utilities for topic classification:
-- `EntityTopics` contains a single entry: `skill`. This routes legacy NMP/2 skill data under `local-topic:entity/skill/`.
-- `AgentTopics` contains `agent`, routed to `local-topic:agent`.
-- Everything else routes to `local-topic:memory/{topic}`.
+Pure static utilities for resolving logical addresses. Current NMP/2 topic scopes use `local:{topic}`. Legacy persona access inventories Markdown in `.scrinia/agent/`, NMP/2 in `.scrinia/memories/agent/`, and supported historical NMP/2 layouts. See [legacy persona access](docs/troubleshooting.md#legacy-persona-access).
 
 ## Reserved Paths
 
@@ -157,7 +154,7 @@ Memory paths are free-form. A small set has first-class behavior:
 | Path | Purpose |
 |------|---------|
 | `/skill/...` | Reusable specialist prompts. Stored at `.scrinia/skills/{name}.md` with sidecar metadata. Built-in skills are embedded in the binary; user overrides on disk take precedence. |
-| `/agent/...` | The AI assistant's own persona, role, and behavioral instructions. Stored at `.scrinia/agent/{name}.md` with sidecar metadata. User facts belong in ordinary memory paths, such as `/people/user/travel`. |
+| `/agent/...` | Access to existing legacy persona records. |
 | `/patterns/...` | Recurring patterns and conventions. |
 | `/findings/...` | Audit, review, and QA findings. |
 | `/learn/...` | Retrospectives and durable lessons. |
@@ -224,7 +221,7 @@ Every MCP `remember` call requires a nonblank `description` of the whole resulti
 
 ### Writing and maintaining memory
 
-Use ordinary topic paths for human-user facts and project knowledge; `/agent/` holds the AI assistant's own persona and behavior. `remember` appends every supplied chunk by default. Send only new information. Recall what must survive before using `replace: true` with a complete replacement.
+Use ordinary topic paths such as `/people/user/travel` for human-user facts and project knowledge. Use harness configuration and project instruction files for assistant behavior. `remember` appends every supplied chunk by default. Send only new information. Recall what must survive before using `replace: true` with a complete replacement.
 
 Each chunk should make sense alone, including source and date where known. Preserve original relative time wording and its source date instead of silently substituting calculated dates. Distinguish reported facts, hypotheses, examples, and plans. Do not infer missing quantities, completion, or event relationships.
 
