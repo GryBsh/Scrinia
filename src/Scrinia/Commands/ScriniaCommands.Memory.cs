@@ -14,12 +14,16 @@ using Scrinia.Core.Models;
 using Scrinia.Core.Search;
 using Scrinia.Commands.Hooks;
 using Scrinia.Mcp;
+using Scrinia.Services;
 using Spectre.Console;
 
 namespace Scrinia.Commands;
 
 public partial class ScriniaCommands
 {
+    private static RankerOptions ReadRanker(string root) =>
+        RankerOptions.FromConfig(key => WorkspaceRuntimeFactory.GetConfigValue(root, key));
+
     /// <summary>Maps a typed multi-memory outcome through the existing CLI MCP envelope.</summary>
     internal static McpResponse MapMultiMemoryResult(MultiMemoryAggregateResult result, string action)
     {
@@ -342,7 +346,7 @@ public partial class ScriniaCommands
         await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(), ct: cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(pathPrefix) &&
-            ScriniaMcpTools.TryParseLogicalAddress(pathPrefix, out MemoryAddress reservedAddress, out _))
+            ScriniaMcpTools.TryParseLogicalAddress(ScriniaMcpTools.NormalizePersonaInventorySelector(pathPrefix), out MemoryAddress reservedAddress, out _))
         {
             var reservedResponse = await new ReservedPathDispatcher(new ScriniaMcpTools(workspace.Services)).DispatchAsync(
                 ReservedPathOperation.Search, reservedAddress,
@@ -498,9 +502,10 @@ public partial class ScriniaCommands
         CancellationToken cancellationToken = default)
     {
         string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
+        var ranker = ReadRanker(root);
         if (!TryGetPersistentAddress(name, json, out MemoryAddress address)) return 1;
         OrphanStoreReporter.WarnOnOrphanStores(root);
-        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
+        await using var workspace = await OpenWorkspaceAsync(root, new(EnableEmbeddings: !RetiredPersonaPolicy.TargetsPersonaStorage(address), Ranker: ranker), ct: cancellationToken);
 
         string content;
         if (string.IsNullOrEmpty(file) || file == "-")
@@ -659,9 +664,10 @@ public partial class ScriniaCommands
         CancellationToken cancellationToken = default)
     {
         string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
+        var ranker = ReadRanker(root);
         if (!TryGetPersistentAddress(name, json, out MemoryAddress address)) return 1;
         OrphanStoreReporter.WarnOnOrphanStores(root);
-        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
+        await using var workspace = await OpenWorkspaceAsync(root, new(EnableEmbeddings: !RetiredPersonaPolicy.TargetsPersonaStorage(address), Ranker: ranker), ct: cancellationToken);
 
         var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
@@ -712,9 +718,10 @@ public partial class ScriniaCommands
         CancellationToken cancellationToken = default)
     {
         string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
+        var ranker = ReadRanker(root);
         if (!TryGetPersistentAddress(name, json, out MemoryAddress address)) return 1;
         OrphanStoreReporter.WarnOnOrphanStores(root);
-        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
+        await using var workspace = await OpenWorkspaceAsync(root, new(EnableEmbeddings: !RetiredPersonaPolicy.TargetsPersonaStorage(address), Ranker: ranker), ct: cancellationToken);
 
         string content;
         if (string.IsNullOrEmpty(file) || file == "-")
@@ -774,9 +781,10 @@ public partial class ScriniaCommands
         CancellationToken cancellationToken = default)
     {
         string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
+        var ranker = ReadRanker(root);
         if (!TryGetPersistentAddress(name, json, out MemoryAddress address)) return 1;
         OrphanStoreReporter.WarnOnOrphanStores(root);
-        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
+        await using var workspace = await OpenWorkspaceAsync(root, new(EnableEmbeddings: !RetiredPersonaPolicy.TargetsPersonaStorage(address), Ranker: ranker), ct: cancellationToken);
 
         var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
@@ -813,10 +821,11 @@ public partial class ScriniaCommands
         CancellationToken cancellationToken = default)
     {
         string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
+        var ranker = ReadRanker(root);
         if (!TryGetPersistentAddress(from, json, out MemoryAddress fromAddress)) return 1;
         if (!TryGetPersistentAddress(to, json, out MemoryAddress toAddress)) return 1;
         OrphanStoreReporter.WarnOnOrphanStores(root);
-        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
+        await using var workspace = await OpenWorkspaceAsync(root, new(EnableEmbeddings: !RetiredPersonaPolicy.ForbidsAuthoring("link", fromAddress, toAddress), Ranker: ranker), ct: cancellationToken);
 
         var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;

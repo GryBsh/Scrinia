@@ -16,6 +16,42 @@ public sealed class PersonaRetirementTests
     private const string Message = "Stored-agent authoring is retired. Put assistant instructions in your harness configuration, reusable procedures in /skill/, and facts in ordinary memory paths.";
 
     [Theory]
+    [InlineData("agent")]
+    [InlineData("ag..ent")]
+    public async Task EquivalentPersonaPathsShareInventoryConflictAndCompactRefusal(string topic)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        string path = $"/{topic}/name";
+        await TestHelpers.Store.StoreAsync(MemoryWrite.Create(MemoryAddress.Parse("/agent/name"), "local:agent", ["one", "two"]));
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "name", "markdown body");
+        var before = Snapshot(scope.WorkspaceDir);
+        var tools = new ScriniaMcpTools();
+        (await tools.MemoryRecall(path)).Should().Contain("markdown body").And.Contain("legacy representation");
+        (await tools.MemoryRecall($"/{topic}/")).Should().Contain(".md").And.Contain(".nmp2").And.Contain("conflict");
+        (await tools.MemoryCompact(path)).Should().Contain(ErrorCodes.ReservedPathOperationForbidden);
+        (await tools.MemoryForget(path)).Should().Contain("LEGACY_PERSONA_CONFLICT");
+        var cli = new ScriniaCommands();
+        using var output = new StringWriter();
+        var previous = Console.Out;
+        try
+        {
+            Console.SetOut(output);
+            await cli.Show(path, scope.WorkspaceDir, json: true);
+            (await cli.Compact(path, workspaceRoot: scope.WorkspaceDir, json: true)).Should().Be(1);
+            (await cli.Forget(path, scope.WorkspaceDir, json: true)).Should().Be(1);
+        }
+        finally { Console.SetOut(previous); }
+        output.ToString().Should().Contain("markdown body").And.Contain(ErrorCodes.ReservedPathOperationForbidden).And.Contain("LEGACY_PERSONA_CONFLICT");
+        Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
+    }
+
+    [Theory]
+    [InlineData("/agent/name")]
+    [InlineData("/ag..ent/name")]
+    public void PersonaDispatchUsesStorageIdentity(string path) =>
+        ReservedPathDispatcher.Classify(MemoryAddress.Parse(path)).Should().Be(ReservedPathKind.Agent);
+
+    [Theory]
     [InlineData("remember", "/ag..ent/name", null)]
     [InlineData("replace", "/AG..ENT/name", null)]
     [InlineData("internal-store", "/ag..ent/name", null)]
@@ -95,6 +131,115 @@ public sealed class PersonaRetirementTests
         response.Should().Contain(ErrorCodes.ReservedPathOperationForbidden).And.Contain(Message).And.Contain("mutation: none");
         Snapshot(fixture.BaseRoot).Should().BeEquivalentTo(before);
         publication.Calls.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("/agent/name", true)]
+    [InlineData("/ag..ent/name", false)]
+    public async Task SharedCompactRefusesPersona(string path, bool markdown)
+    {
+        using var fixture = new SharedOperationFixture();
+        if (markdown) LegacyPersonaFixture.SeedMarkdown(fixture.BaseRoot, "name", "body");
+        else
+        {
+            using var store = FileMemoryStore.CreateShared(fixture.BaseRoot);
+            await LegacyPersonaFixture.SeedLegacyAsync(store, "name", "existing NMP");
+        }
+        var before = Snapshot(fixture.BaseRoot);
+        (await fixture.Tools.Compact("team", path)).Should().Contain(ErrorCodes.ReservedPathOperationForbidden).And.Contain("mutation: none");
+        Snapshot(fixture.BaseRoot).Should().BeEquivalentTo(before);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task JournalAloneProtectsPersona(bool forget)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        string journal = LegacyPersonaFixture.SeedMarkdownRecovery(scope.WorkspaceDir, "corrupt");
+        var tools = new ScriniaMcpTools();
+        string result = forget ? await tools.MemoryForget("/agent/name") : await tools.MemoryRecall("/agent/name");
+        result.Should().Contain("RECOVERY").And.NotContain("NOT_FOUND");
+        File.ReadAllText(journal).Should().Be("{");
+    }
+
+    [Theory]
+    [InlineData("store")]
+    [InlineData("append")]
+    [InlineData("link")]
+    [InlineData("compact")]
+    [InlineData("forget")]
+    public async Task CliConfigurationErrorPrecedesInvalidAddress(string verb)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        using var provider = new AvailableProvider();
+        var cli = new ScriniaCommands { RuntimeOverrides = new(Provider: new(provider)) };
+        string root = scope.WorkspaceDir;
+        Task<int> Run() => verb switch
+        {
+            "store" => cli.Store("/bad/", workspaceRoot: root, json: true),
+            "append" => cli.Append("/bad/", workspaceRoot: root, json: true),
+            "link" => cli.Link("/valid", "/bad/", workspaceRoot: root, json: true),
+            "compact" => cli.Compact("/bad/", workspaceRoot: root, json: true),
+            _ => cli.Forget("/bad/", root, json: true)
+        };
+        string config = Path.Combine(Directory.CreateDirectory(Path.Combine(root, ".scrinia")).FullName, "config.json");
+        File.WriteAllText(config, "{");
+        Core.Configuration.WorkspaceConfig.InvalidateCache(root);
+        await Assert.ThrowsAsync<Core.Configuration.ScriniaConfigurationException>(Run);
+        File.WriteAllText(config, "{}");
+        Core.Configuration.WorkspaceConfig.InvalidateCache(root);
+        (await Run()).Should().Be(1);
+        provider.Checks.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task HistoricalResourceAndEmbeddingStartupPreservePersonaCarriers()
+    {
+        using var scope = new TestHelpers.StoreScope();
+        string root = scope.WorkspaceDir;
+        string historical = Directory.CreateDirectory(Path.Combine(root, ".scrinia", "topics", "agent")).FullName;
+        foreach (var name in new[] { "single", "overlap" })
+        {
+            File.WriteAllText(Path.Combine(historical, name + ".nmp2"), Core.Encoding.Nmp2ChunkedEncoder.Encode("old " + name));
+            File.WriteAllText(Path.Combine(historical, name + ".meta.json"), "{}");
+        }
+        File.WriteAllText(Path.Combine(historical, "index.json"), "{}");
+        LegacyPersonaFixture.SeedMarkdown(root, "overlap", "markdown wins");
+        var before = LegacyPersonaFixture.Snapshot(root);
+        using var provider = new AvailableProvider();
+        await using var runtime = await Services.WorkspaceRuntimeFactory.OpenAsync(root, new(), new(Provider: new(provider)));
+        var resource = new WorkspaceMemoryResources(runtime.Services);
+        (await resource.ReadMemory("/ag..ent/single")).Should().Contain("retired").And.EndWith("old single");
+        (await resource.ReadMemory("/agent/overlap")).Should().Contain("legacy representation").And.EndWith("markdown wins");
+        provider.Checks.Should().BeGreaterThan(0);
+        foreach (var (relative, bytes) in before) File.ReadAllBytes(Path.Combine(root, ".scrinia", relative)).Should().Equal(bytes);
+        Directory.Exists(Path.Combine(root, ".scrinia", "memories", "agent")).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AbsentPersonaPreparedDeleteRecoversBeforeSelection(bool forget)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        string root = scope.WorkspaceDir;
+        string dir = Directory.CreateDirectory(PathRouter.ToFileEntityDir("agent", root)).FullName;
+        string body = Path.Combine(dir, "single.md");
+        string meta = Path.ChangeExtension(body, ".meta.json");
+        string id = Guid.NewGuid().ToString("N");
+        string journal = Path.Combine(dir, $".file-entity-{id}.recovery");
+        var mutation = new FileEntityMutation("agent", "single", body, meta, Path.Combine(dir, "versions"), [], [], true, true);
+        var envelope = new FileEntityTransactionCoordinator(root).CreateEnvelope(mutation,
+            RawMemberSnapshot.Capture(body, true, "before"u8.ToArray()), RawMemberSnapshot.Capture(meta, true, "{}"u8.ToArray()),
+            id, journal, null, null);
+        File.WriteAllBytes(journal, RecoveryEnvelopeCodec.Serialize(envelope));
+        var tools = new ScriniaMcpTools();
+        if (forget) (await tools.MemoryForget("/agent/single")).Should().Contain("forgotten");
+        else (await tools.MemoryRecall("/agent/single")).Should().Contain("before");
+        File.Exists(body).Should().Be(!forget);
+        File.Exists(meta).Should().Be(!forget);
+        File.Exists(journal).Should().BeFalse();
     }
 
     [Fact]
@@ -212,7 +357,7 @@ public sealed class PersonaRetirementTests
     {
         string file = Path.Combine(root, "input.txt");
         File.WriteAllText(file, "body");
-        using var offline = new NullEmbeddingProvider();
+        using var offline = new AvailableProvider();
         var cli = new ScriniaCommands { RuntimeOverrides = new(Provider: new(offline), EventSink: new(sink)) };
         using var output = new StringWriter();
         TextWriter previous = Console.Out;
@@ -227,9 +372,26 @@ public sealed class PersonaRetirementTests
                 _ => throw new ArgumentOutOfRangeException(nameof(operation))
             };
             exit.Should().Be(1);
+            offline.Checks.Should().Be(0);
+            offline.Calls.Should().Be(0);
             return output.ToString();
         }
         finally { Console.SetOut(previous); }
+    }
+
+    private sealed class AvailableProvider : IEmbeddingProvider
+    {
+        public int Calls { get; private set; }
+        public int Checks { get; private set; }
+        public bool IsAvailable { get { Checks++; return true; } }
+        public int Dimensions => 2;
+        public string Signature => "constant-test";
+        public Task<float[]?> EmbedAsync(string text, CancellationToken ct = default)
+        {
+            Calls++;
+            return Task.FromResult<float[]?>([1f, 0f]);
+        }
+        public void Dispose() { }
     }
 
     private sealed class PublicationProbe : IDisposable

@@ -15,6 +15,6 @@ internal sealed class WorkspaceMemoryResources(WorkspaceServices services)
         CancellationToken cancellationToken = default)
     {
         using var operation = services.Operations.Enter(cancellationToken);
-        return await ScriniaMcpResources.ReadMemory(services.Store, name, operation.CancellationToken);
+        return await ScriniaMcpResources.ReadMemory(services.Store, new ScriniaMcpTools(services), name, operation.CancellationToken);
     }
 }

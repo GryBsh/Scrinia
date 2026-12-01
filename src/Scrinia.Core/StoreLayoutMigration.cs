@@ -35,9 +35,8 @@ namespace Scrinia.Core;
 /// <see cref="FileMemoryStore.SaveIndex"/>'s orphan sweep deleted them. Keeping file entities out
 /// of every scope directory makes that impossible by construction.</para>
 ///
-/// <para>Nothing under <c>topics/agent/</c> or <c>topics/entity/skill/</c> is affected by any of
-/// this — those are FileMemoryStore's own NMP2 layout, nested under the (already-swept)
-/// <c>topics/</c> root, and migrate exactly as before.</para>
+/// <para>Automatic migration leaves historical persona scopes in place for compatibility reads.
+/// Explicit migration includes these NMP2 scopes. Both routes migrate ordinary topics and skills.</para>
 ///
 /// <para><b>Final-review fix: <c>index.json</c>-only directories are expanded, not moved.</b> A
 /// legacy directory whose entries still live in a v1 <c>index.json</c> (rather than per-entry
@@ -171,7 +170,7 @@ public static class StoreLayoutMigration
     /// behind — see the comment at its backup block for why.
     /// </summary>
     public static Result MigrateIfNeeded(string workspaceRoot) =>
-        RunMigration(workspaceRoot, dryRun: false, backup: true);
+        RunMigration(workspaceRoot, dryRun: false, backup: true, preserveHistoricalPersonas: true);
 
     /// <summary>Manual trigger, backing `scri migrate`.</summary>
     public static Result Migrate(string workspaceRoot, bool dryRun, bool backup) =>
@@ -182,13 +181,13 @@ public static class StoreLayoutMigration
     /// funnel through — there is no second code path that can drift between the automatic and
     /// manual triggers.
     /// </summary>
-    private static Result RunMigration(string workspaceRoot, bool dryRun, bool backup)
+    private static Result RunMigration(string workspaceRoot, bool dryRun, bool backup, bool preserveHistoricalPersonas = false)
     {
         if (!NeedsMigration(workspaceRoot))
             return new Result(0, 0, Ran: false, BackupPath: null);
 
         string scriniaDir = Path.Combine(workspaceRoot, ".scrinia");
-        var (plan, transientFiles, indexFiles) = BuildPlan(scriniaDir);
+        var (plan, transientFiles, indexFiles) = BuildPlan(scriniaDir, preserveHistoricalPersonas);
         if (plan.Count == 0 && transientFiles.Count == 0 && indexFiles.Count == 0)
             return new Result(0, 0, Ran: false, BackupPath: null);
 
@@ -309,7 +308,7 @@ public static class StoreLayoutMigration
             }
 
             MoveRenamedVectorDirs(scriniaDir);
-            PruneEmptyLegacyRoots(scriniaDir);
+            PruneEmptyLegacyRoots(scriniaDir, preserveHistoricalPersonas);
             return new Result(moved, conflicts, Ran: true, backupPath, backupSkipped);
         }
         finally
@@ -343,7 +342,7 @@ public static class StoreLayoutMigration
     /// <see cref="IndexFileEntry"/>). Each move-plan entry carries the
     /// <see cref="PlanEntry.NamespaceRank"/> that <see cref="OrderPlan"/> sorts on.
     /// </summary>
-    private static (List<PlanEntry> Plan, List<string> TransientFiles, List<IndexFileEntry> IndexFiles) BuildPlan(string scriniaDir)
+    private static (List<PlanEntry> Plan, List<string> TransientFiles, List<IndexFileEntry> IndexFiles) BuildPlan(string scriniaDir, bool preserveHistoricalPersonas)
     {
         var plan = new List<PlanEntry>();
         var transientFiles = new List<string>();
@@ -356,9 +355,10 @@ public static class StoreLayoutMigration
         {
             foreach (string file in Directory.EnumerateFiles(storeDir, "*", SearchOption.AllDirectories))
             {
-                if (IsTransientArtifact(file)) { transientFiles.Add(file); continue; }
                 string relPath = Path.GetRelativePath(storeDir, file).Replace('\\', '/');
                 string target = Path.Combine(memoriesDir, relPath.Replace('/', Path.DirectorySeparatorChar));
+                if (preserveHistoricalPersonas && IsPersonaTarget(target)) continue;
+                if (IsTransientArtifact(file)) { transientFiles.Add(file); continue; }
                 if (IsLegacyIndexFile(file)) { indexFiles.Add(new IndexFileEntry(file, Path.GetDirectoryName(target)!)); continue; }
                 plan.Add(new PlanEntry(file, target, NamespaceRank: 0));
             }
@@ -371,9 +371,10 @@ public static class StoreLayoutMigration
         {
             foreach (string file in Directory.EnumerateFiles(topicsDir, "*", SearchOption.AllDirectories))
             {
-                if (IsTransientArtifact(file)) { transientFiles.Add(file); continue; }
                 string relPath = Path.GetRelativePath(topicsDir, file).Replace('\\', '/');
                 string target = MapTopicFileToV2(relPath, memoriesDir);
+                if (preserveHistoricalPersonas && IsPersonaTarget(target)) continue;
+                if (IsTransientArtifact(file)) { transientFiles.Add(file); continue; }
                 if (IsLegacyIndexFile(file)) { indexFiles.Add(new IndexFileEntry(file, Path.GetDirectoryName(target)!)); continue; }
                 int rank = relPath.StartsWith("entity/", StringComparison.OrdinalIgnoreCase) ? 1
                     : relPath.StartsWith("memory/", StringComparison.OrdinalIgnoreCase) ? 2
@@ -390,6 +391,9 @@ public static class StoreLayoutMigration
         // own NMP2 layout) still migrates via step 2 — unrelated to the top-level directories.
 
         return (OrderPlan(plan), transientFiles, indexFiles);
+
+        bool IsPersonaTarget(string target) => Path.GetRelativePath(memoriesDir, target)
+            .StartsWith("agent" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -671,20 +675,26 @@ public static class StoreLayoutMigration
     /// subdirectories first), so <see cref="NeedsMigration"/> returns false permanently once
     /// every file has moved. This is what makes the migration an engine rather than another
     /// permanent fallback.</summary>
-    private static void PruneEmptyLegacyRoots(string scriniaDir)
+    private static void PruneEmptyLegacyRoots(string scriniaDir, bool preserveHistoricalPersonas)
     {
         foreach (string root in LegacyRoots)
         {
             string dir = Path.Combine(scriniaDir, root);
             if (Directory.Exists(dir))
-                PruneEmptyDirectoriesRecursive(dir);
+                PruneEmptyDirectoriesRecursive(dir, dir, root == "topics", preserveHistoricalPersonas);
         }
     }
 
-    private static void PruneEmptyDirectoriesRecursive(string dir)
+    private static void PruneEmptyDirectoriesRecursive(string dir, string root, bool topics, bool preserveHistoricalPersonas)
     {
         foreach (string sub in Directory.GetDirectories(dir))
-            PruneEmptyDirectoriesRecursive(sub);
+        {
+            string relative = Path.GetRelativePath(root, sub).Replace('\\', '/');
+            if (preserveHistoricalPersonas && (relative.Equals("agent", StringComparison.OrdinalIgnoreCase) ||
+                topics && (relative.Equals("entity/agent", StringComparison.OrdinalIgnoreCase) ||
+                           relative.Equals("memory/agent", StringComparison.OrdinalIgnoreCase)))) continue;
+            PruneEmptyDirectoriesRecursive(sub, root, topics, preserveHistoricalPersonas);
+        }
 
         if (!Directory.EnumerateFileSystemEntries(dir).Any())
         {

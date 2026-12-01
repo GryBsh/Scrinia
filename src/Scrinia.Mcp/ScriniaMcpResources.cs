@@ -31,15 +31,23 @@ public sealed class ScriniaMcpResources
     public static Task<string> ReadMemory(
         [Description(NameDescription)] string? name,
         CancellationToken cancellationToken = default) =>
-        ReadMemory(MemoryStoreContext.Current, name, cancellationToken);
+        ReadMemory(MemoryStoreContext.Current, new ScriniaMcpTools(), name, cancellationToken);
 
-    internal static async Task<string> ReadMemory(IMemoryStore? store, string? name, CancellationToken cancellationToken)
+    internal static async Task<string> ReadMemory(IMemoryStore? store, ScriniaMcpTools tools, string? name, CancellationToken cancellationToken)
     {
         if (!ScriniaMcpTools.TryParseLogicalAddress(name, out var address, out var addressError))
             throw new McpException($"[{addressError.ErrorCode}] {addressError.Error}");
 
         if (store is null)
             throw new InvalidOperationException("No memory store configured for this request.");
+
+        if (RetiredPersonaPolicy.TargetsPersonaStorage(address))
+        {
+            var response = await new ReservedPathDispatcher(tools).DispatchAsync(ReservedPathOperation.Read, address,
+                new ReservedPathRequest(null, null, false, false), cancellationToken);
+            if (response!.IsError) throw new McpException($"[{response.ErrorCode}] {response.Error}");
+            return string.Join("\n", response.Info ?? []) + "\n\n" + response.Content;
+        }
 
         // Same resolution + decode path as the show/recall tool: resolve to the NMP/2 artifact,
         // then decode to the original UTF-8 text. Translate a missing memory into a clean MCP error

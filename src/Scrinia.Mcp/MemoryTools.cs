@@ -53,8 +53,12 @@ public sealed partial class ScriniaMcpTools
         return Task.FromResult<string?>(null);
     }
 
-    private static string? NormalizePersonaInventorySelector(string? selector) =>
-        selector?.Trim() == "/agent/" ? "/agent" : selector;
+    internal static string? NormalizePersonaInventorySelector(string? selector)
+    {
+        string? trimmed = selector?.Trim();
+        return trimmed?.EndsWith('/') == true && TryParseLogicalAddress(trimmed[..^1], out var address, out _) &&
+            RetiredPersonaPolicy.CanonicalPersona(address).Value == "/agent" ? "/agent" : selector;
+    }
 
     internal static bool TryParseLogicalAddress(string? raw, out MemoryAddress address, out McpResponse error)
     {
@@ -576,7 +580,7 @@ public sealed partial class ScriniaMcpTools
         path = CanonicalAddress(parsedPath);
 
         if ((offset is not null || limit is not null) &&
-            (path.StartsWith("/skill/", StringComparison.OrdinalIgnoreCase) || path.StartsWith("/agent/", StringComparison.OrdinalIgnoreCase)))
+            (path.StartsWith("/skill/", StringComparison.OrdinalIgnoreCase) || RetiredPersonaPolicy.TargetsPersonaStorage(parsedPath)))
             return ResponseBuilder.Error("Paging applies to ordinary memories. Read skill or agent files without offset/limit.", ErrorCodes.InvalidParameter).ToYaml();
 
         McpResponse? reservedResponse = await new ReservedPathDispatcher(this).DispatchAsync(

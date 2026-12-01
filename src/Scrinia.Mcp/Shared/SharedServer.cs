@@ -83,7 +83,7 @@ public sealed partial class SharedServer
         if (address.Kind == MemoryAddressKind.Ephemeral)
             throw new SharedAddressException("SHARED_EPHEMERAL_NOT_SUPPORTED", "Shared bases accept persistent addresses only.");
 
-        return address;
+        return RetiredPersonaPolicy.CanonicalPersona(address);
     }
 
     public ParsedPath ParsePersistentPath(string rawPath)

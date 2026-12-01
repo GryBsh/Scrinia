@@ -70,12 +70,15 @@ internal static class SharedMemoryOperations
                     null, skill, agent, item.Availability, invalidReferences));
             }
         }
-        var overlaps = inventory.Where(item => LegacyPersonaInventory.IsPersona(item.Path))
-            .GroupBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var overlaps = PersonaOverlaps(inventory);
         return entries.Select(item => overlaps.Contains(item.Path) ? item with { PersonaConflict = true } : item)
             .OrderBy(item => item.Path, StringComparer.Ordinal).ThenByDescending(item => item.IsFileEntity).ToArray();
     }
+
+    internal static HashSet<string> PersonaOverlaps(IReadOnlyList<SharedDurableEntry> inventory) =>
+        inventory.Where(item => LegacyPersonaInventory.IsPersona(item.Path))
+            .GroupBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     internal static SharedMemorySnapshot RequireEntry(SharedBaseSnapshot snapshot, MemoryAddress address)
     {

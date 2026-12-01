@@ -89,7 +89,7 @@ internal sealed class ReservedPathDispatcher
 
     internal static ReservedPathKind Classify(MemoryAddress address)
     {
-        if (RetiredPersonaPolicy.IsPersona(address)) return ReservedPathKind.Agent;
+        if (RetiredPersonaPolicy.TargetsPersonaStorage(address)) return ReservedPathKind.Agent;
         if (address.Kind != MemoryAddressKind.Persistent)
             return ReservedPathKind.Ordinary;
 
@@ -159,6 +159,8 @@ internal sealed class ReservedPathDispatcher
                     return ResponseBuilder.Error("A reserved-path write requires non-empty content.", ErrorCodes.InvalidParameter);
                 return _tools.CheckPersonaAuthoring(
                     operation == ReservedPathOperation.Write ? "store" : "append", address, cancellationToken)!;
+            case ReservedPathOperation.Compact:
+                return _tools.CheckPersonaAuthoring("compact", address, cancellationToken)!;
             case ReservedPathOperation.Delete:
                 return await _tools.DeleteAgentAsync(subject, cancellationToken);
             default:

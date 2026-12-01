@@ -7,18 +7,19 @@ internal static class RetiredPersonaPolicy
     internal const string ErrorCode = "RESERVED_PATH_OPERATION_FORBIDDEN";
     internal const string Message = "Stored-agent authoring is retired. Put assistant instructions in your harness configuration, reusable procedures in /skill/, and facts in ordinary memory paths.";
 
-    internal static bool IsPersona(MemoryAddress address) => address.IsValid &&
-        address.Kind == MemoryAddressKind.Persistent && (address.Value.Equals("/agent", StringComparison.OrdinalIgnoreCase) ||
-            LegacyPersonaInventory.IsPersona(address.Value));
-
-    // Scope creation sanitizes each segment. An ordinary-looking address can therefore
-    // designate the same NMP directory as a literal /agent/ address.
-    private static bool TargetsPersonaStorage(MemoryAddress address)
+    // Scope creation sanitizes each segment. Classify every public operation by the same identity.
+    internal static bool TargetsPersonaStorage(MemoryAddress address)
     {
-        if (IsPersona(address)) return true;
         if (!address.IsValid || address.Kind != MemoryAddressKind.Persistent) return false;
         int slash = address.Value.IndexOf('/', 1);
-        return slash > 0 && MemoryNaming.NameEquals(address.Value[1..slash], "agent");
+        return MemoryNaming.NameEquals(slash < 0 ? address.Value[1..] : address.Value[1..slash], "agent");
+    }
+
+    internal static MemoryAddress CanonicalPersona(MemoryAddress address)
+    {
+        if (!TargetsPersonaStorage(address)) return address;
+        int slash = address.Value.IndexOf('/', 1);
+        return MemoryAddress.Parse(slash < 0 ? "/agent" : "/agent" + address.Value[slash..]);
     }
 
     private static string? FileKind(MemoryAddress endpoint) => TargetsPersonaStorage(endpoint) ? "agent" :
@@ -50,7 +51,7 @@ internal static class RetiredPersonaPolicy
     internal static bool ForbidsAuthoring(string operation, MemoryAddress address, MemoryAddress? destination = null) =>
         operation switch
         {
-            "remember" or "store" or "append" or "replace" => TargetsPersonaStorage(address),
+            "remember" or "store" or "append" or "replace" or "compact" => TargetsPersonaStorage(address),
             "link" => TargetsPersonaStorage(address) || destination is { } target && TargetsPersonaStorage(target),
             _ => false
         };

@@ -55,6 +55,11 @@ public sealed partial class ScriniaMcpTools
             .Where(member => member.Address.Value.Equals(path, StringComparison.OrdinalIgnoreCase)).ToArray();
 
         var matches = FindMatches();
+        if (matches.All(member => member.IsMarkdown && !File.Exists(member.BodyPath)))
+        {
+            if (RecoverAbsentPersona(store, lease, subject, cancellationToken) is { } failure) return failure;
+            matches = FindMatches();
+        }
         if (matches.Any(member => member.IsMarkdown && File.Exists(member.BodyPath)))
         {
             string directory = PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot);
@@ -175,6 +180,25 @@ public sealed partial class ScriniaMcpTools
         return pending is null ? null : FileEntityFailureResponse(pending, $"agent/{subject}");
     }
 
+    private static McpResponse? RecoverAbsentPersona(IMemoryStore store, WorkspaceLease lease, string subject, CancellationToken ct)
+    {
+        if (lease.CapturedAbsentWorkspace) return null;
+        using var scopes = LegacyPersonaInventory.HoldNmpRecoveryBarrier(store, lease, includeCurrent: true, ct);
+        string directory = PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot);
+        if (!Directory.Exists(directory)) return null;
+        string lockPath = Path.Combine(directory, ".lock");
+        if (!PathContainment.IsWithin(directory, lockPath)) throw new ScopeContainmentException("agent");
+        using var entityLock = FileLock.AcquireExclusive(lockPath, TimeSpan.FromSeconds(5), ct);
+        var coordinator = new FileEntityTransactionCoordinator(store.WorkspaceRoot);
+        // Recheck under the entity lock. A case-distinct peer can appear between the first
+        // inventory and acquisition. Ambiguous names permit inspection only.
+        var markdown = LegacyPersonaInventory.Enumerate(store, lease, ct).Where(member => member.IsMarkdown &&
+            member.Address.Value.Equals("/agent/" + subject, StringComparison.OrdinalIgnoreCase));
+        var pending = markdown.Skip(1).Any() ? coordinator.InspectPendingEvidenceUnderLock(directory, "agent", subject, ct)
+            : coordinator.RecoverPendingEvidence(directory, "agent", subject, ct);
+        return pending is null ? null : FileEntityFailureResponse(pending, $"agent/{subject}");
+    }
+
     private static McpResponse PersonaConflict() => ResponseBuilder.Error(
         "More than one legacy persona representation matches this address.", LegacyPersonaInventory.Conflict,
         LegacyPersonaInventory.Resolution);
@@ -186,8 +210,14 @@ public sealed partial class ScriniaMcpTools
 
         var store = CurrentStore;
         using WorkspaceLease lease = LegacyPersonaInventory.EnterDeletion(store, cancellationToken);
-        var matches = LegacyPersonaInventory.Enumerate(store, lease, cancellationToken)
+        LegacyPersonaMember[] FindMatches() => LegacyPersonaInventory.Enumerate(store, lease, cancellationToken)
             .Where(member => member.Address.Value.Equals("/agent/" + subject, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var matches = FindMatches();
+        if (matches.Length == 0)
+        {
+            if (RecoverAbsentPersona(store, lease, subject, cancellationToken) is { } failure) return failure;
+            matches = FindMatches();
+        }
         if (matches.Length > 1) return PersonaConflict();
         if (matches.Length == 0)
             return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);

@@ -406,17 +406,25 @@ public class RegisteredFormatsTests
         byte[] sidecarBefore = File.ReadAllBytes(sidecarPath);
         int versionsBefore = Directory.Exists(versionsDir) ? Directory.GetFiles(versionsDir).Length : 0;
 
+        byte[] bodyBefore = File.ReadAllBytes(agentPath);
+        var sentinel = new UnauthorizedAccessException("sidecar move denied");
+        bool fired = false;
         DurableFile.FailureInjector = (phase, destination) =>
-            phase == DurableWritePhase.BeforeMove && destination.EndsWith(".meta.json", StringComparison.Ordinal)
-                ? new UnauthorizedAccessException("sidecar move denied")
-                : null;
+        {
+            if (fired || phase != DurableWritePhase.BeforeMove || destination != sidecarPath) return null;
+            fired = true;
+            return sentinel;
+        };
         try
         {
             var coordinator = new FileEntityTransactionCoordinator(scope.WorkspaceDir);
             Func<Task> publish = () => coordinator.ExecuteAsync(new FileEntityMutation(
                 "agent", "durable-probe", agentPath, sidecarPath, versionsDir,
                 "failed replacement"u8.ToArray(), "{}"u8.ToArray(), false, false));
-            await publish.Should().ThrowAsync<WholeMemoryTransactionException>();
+            var failure = (await publish.Should().ThrowAsync<WholeMemoryTransactionException>()).Which;
+            fired.Should().BeTrue();
+            failure.Code.Should().Be(WholeMemoryErrorCode.Internal);
+            failure.GetBaseException().Should().BeSameAs(sentinel);
         }
         finally
         {
@@ -425,7 +433,7 @@ public class RegisteredFormatsTests
 
         // The file-entity coordinator restores both members when metadata publication fails.
         _ = new FileMemoryStore(scope.WorkspaceDir);
-        File.ReadAllText(agentPath).Should().Be("original agent");
+        File.ReadAllBytes(agentPath).Should().Equal(bodyBefore);
         File.ReadAllBytes(sidecarPath).Should().Equal(sidecarBefore);
         Directory.GetFiles(versionsDir).Length.Should().Be(versionsBefore);
     }

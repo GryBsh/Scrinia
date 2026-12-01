@@ -41,21 +41,25 @@ public class RestoreEnvelopeTests
         if (includeMarkdown)
             LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "markdown-persona", "Old Markdown persona.");
 
-        string today = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd");
-        string[] expectedFollowUps = ["/patterns/convention", "/checkpoint/latest", $"/sessions/{today}"];
+        var day = DateTimeOffset.UtcNow.Date;
+        string[] otherFollowUps = ["/patterns/convention", "/checkpoint/latest"];
+        string[] sessions = [$"/sessions/{day:yyyy-MM-dd}", $"/sessions/{day.AddDays(1):yyyy-MM-dd}"];
         var tools = Tools();
-        foreach (string path in expectedFollowUps)
+        foreach (string path in otherFollowUps.Concat(sessions))
         {
             var write = ResponseParser.Parse(await tools.MemoryRemember(path, ["Context to restore."],
                 description: "Example workspace context."));
             write.Status.Should().Be("success");
         }
 
-        var guide = ResponseParser.Parse(await tools.Guide());
-        var restore = ResponseParser.Parse(await tools.MemoryRestore());
-        foreach (var response in new[] { guide, restore })
+        foreach (Func<Task<string>> call in new Func<Task<string>>[] { () => tools.Guide(), () => tools.MemoryRestore() })
         {
-            response.FollowUp.Should().BeEquivalentTo(expectedFollowUps);
+            var start = DateTimeOffset.UtcNow.Date;
+            var response = ResponseParser.Parse(await call());
+            var end = DateTimeOffset.UtcNow.Date;
+            var session = response.FollowUp!.Single(item => item.StartsWith("/sessions/", StringComparison.Ordinal));
+            new[] { $"/sessions/{start:yyyy-MM-dd}", $"/sessions/{end:yyyy-MM-dd}" }.Should().Contain(session);
+            response.FollowUp.Should().BeEquivalentTo(otherFollowUps.Append(session));
             response.Info.Should().Contain(
                 "Skills available (7): auditor, chaos-engineer, debugger, evolutionary, onboarder, qa, self-reflector");
         }

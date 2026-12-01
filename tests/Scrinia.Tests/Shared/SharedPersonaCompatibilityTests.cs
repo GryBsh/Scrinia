@@ -54,6 +54,39 @@ public sealed class SharedPersonaCompatibilityTests
     }
 
     [Fact]
+    public async Task TwoUnavailablePersonaRowsReportBothConflicts()
+    {
+        using var fixture = new SharedOperationFixture();
+        await SeedNmp(fixture.BaseRoot, "invalid");
+        LegacyPersonaFixture.SeedMarkdown(fixture.BaseRoot, "old", "body");
+        File.WriteAllBytes(Path.Combine(PathRouter.ToFileEntityDir("agent", fixture.BaseRoot), "old.md"), [0xff]);
+        var tools = fixture.Restart();
+        string list = await tools.List("team");
+        list.Should().Contain(".md, unavailable, SHARED_ENTRY_CORRUPT, conflict");
+        list.Should().Contain(".nmp2, unavailable, SHARED_ENTRY_CORRUPT, conflict");
+        (await tools.List("absent")).Should().NotContain("/agent/old").And.NotContain(fixture.BaseRoot);
+    }
+
+    [Theory]
+    [InlineData("/agent/old", false)]
+    [InlineData("/ag..ent/old", true)]
+    public async Task CompactRefusesValidatedNmpIncludingMultipleChunks(string path, bool multiple)
+    {
+        using var fixture = new SharedOperationFixture();
+        await SeedNmp(fixture.BaseRoot, ValidMetadata);
+        if (multiple)
+        {
+            using var files = FileMemoryStore.CreateShared(fixture.BaseRoot);
+            await files.StoreAsync(Core.Models.MemoryWrite.Create(Core.Models.MemoryAddress.Parse("/agent/old"), "local:agent", ["one", "two"]));
+        }
+        var tools = fixture.Restart();
+        (await tools.Recall("team", path)).Should().Contain(multiple ? "two" : "nmp body");
+        var before = LegacyPersonaFixture.Snapshot(fixture.BaseRoot);
+        (await tools.Compact("team", path)).Should().Contain("RESERVED_PATH_OPERATION_FORBIDDEN").And.Contain("mutation: none");
+        LegacyPersonaFixture.Snapshot(fixture.BaseRoot).Should().BeEquivalentTo(before);
+    }
+
+    [Fact]
     public async Task TargetedPersonaSearch_PreservesLegacyAccessAndRetirementLabels()
     {
         using var fixture = new SharedOperationFixture();

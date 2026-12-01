@@ -58,15 +58,22 @@ public sealed partial class SharedServer
             SharedValidation.Range(offset, 0, int.MaxValue - limit); SharedValidation.Range(limit, 1, 100);
             if (mode is not ("summary" or "full" or "drift")) SharedValidation.Invalid();
             SharedValidation.Members(excludeTopics, 100, 128);
-        }, () => Aggregate(baseName, null, snapshot => snapshot.Memories
-            .Where(item => !SharedMemoryOperations.Excluded(item.Path, excludeTopics))
-            .Select(item => (object)ListEntry(snapshot.Identity, item, mode))
-            .Concat(snapshot.Entries.Where(item => item.Availability == SharedDurableAvailability.Unavailable &&
-                    LegacyPersonaInventory.IsPersona(item.Path) && !SharedMemoryOperations.Excluded(item.Path, excludeTopics))
-                .Select(item => (object)new ListItem(snapshot.Identity.BaseName, item.Path, SharedListKind.Persistent,
-                    null, null, PersonaDescription(item.RelativeFile.StartsWith("agent/", StringComparison.Ordinal),
-                        null, "unavailable"), new Dictionary<string, string[]>(), [])))
-            .ToArray(), results =>
+        }, () => Aggregate(baseName, null, snapshot =>
+        {
+            var conflicts = SharedMemoryOperations.PersonaOverlaps(snapshot.Entries);
+            var unavailable = snapshot.Entries.Where(item => item.Availability == SharedDurableAvailability.Unavailable &&
+                LegacyPersonaInventory.IsPersona(item.Path) && !SharedMemoryOperations.Excluded(item.Path, excludeTopics));
+            return snapshot.Memories.Where(item => !SharedMemoryOperations.Excluded(item.Path, excludeTopics))
+                .Select(item => (object)ListEntry(snapshot.Identity, item, mode))
+                .Concat(unavailable.Select(item =>
+                {
+                    string status = "unavailable" + (item.ErrorCode is { } code ? ", " + code : "") +
+                        (conflicts.Contains(item.Path) ? ", conflict" : "");
+                    string description = PersonaDescription(item.RelativeFile.StartsWith("agent/", StringComparison.Ordinal), null, status);
+                    return new ListItem(snapshot.Identity.BaseName, item.Path, SharedListKind.Persistent, null, null,
+                        description, new Dictionary<string, string[]>(), []);
+                })).ToArray();
+        }, results =>
         {
             ListItem[] sorted = results.Cast<ListItem>().OrderBy(item => item.Base, StringComparer.Ordinal)
                 .ThenBy(item => item.Path, StringComparer.Ordinal).ToArray();

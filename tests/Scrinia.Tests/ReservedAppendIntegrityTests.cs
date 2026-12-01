@@ -288,8 +288,10 @@ public sealed class ReservedAppendIntegrityTests
         string meta = Path.ChangeExtension(body, ".meta.json");
         string oldMeta = """{"createdAt":"original-created","future":42}""";
         File.WriteAllText(meta, oldMeta);
-        if (diskSource) File.WriteAllText(body, original);
+        byte[] predecessorMeta = File.ReadAllBytes(meta);
+        if (diskSource) File.WriteAllText(body, original, new UTF8Encoding(true));
         else await TestHelpers.Store.WriteArtifactAsync("committed-source", "local:agent", Nmp2ChunkedEncoder.Encode(original));
+        byte[] predecessorBody = diskSource ? File.ReadAllBytes(body) : Encoding.UTF8.GetBytes(original);
         new FileEntityTransactionCoordinator(scope.WorkspaceDir).FailOnceAt(FileEntityFaultPoint.EvidenceCleanup);
         try
         {
@@ -301,10 +303,12 @@ public sealed class ReservedAppendIntegrityTests
             snapshots.OldBody.Existed.Should().Be(diskSource);
             snapshots.OldMeta.Existed.Should().BeTrue();
             string versions = Path.Combine(directory, "versions");
-            Directory.GetFiles(versions, "*.md").Select(File.ReadAllText)
-                .Should().ContainSingle().Which.Should().Be(original);
-            Directory.GetFiles(versions, "*.meta.json").Select(File.ReadAllText)
-                .Should().ContainSingle().Which.Should().Be(oldMeta);
+            void AssertArchives()
+            {
+                File.ReadAllBytes(Directory.GetFiles(versions, "*.md").Single()).Should().Equal(predecessorBody);
+                File.ReadAllBytes(Directory.GetFiles(versions, "*.meta.json").Single()).Should().Equal(predecessorMeta);
+            }
+            AssertArchives();
             byte[] committedMeta = File.ReadAllBytes(meta);
 
             if (route == "touch")
@@ -342,10 +346,7 @@ public sealed class ReservedAppendIntegrityTests
             File.Exists(evidence).Should().BeFalse();
             File.ReadAllBytes(body).Should().Equal(Encoding.UTF8.GetBytes("COMMITTED\n" + original));
             File.ReadAllBytes(meta).Should().Equal(committedMeta);
-            Directory.GetFiles(versions, "*.md").Select(File.ReadAllText)
-                .Should().ContainSingle().Which.Should().Be(original);
-            Directory.GetFiles(versions, "*.meta.json").Select(File.ReadAllText)
-                .Should().ContainSingle().Which.Should().Be(oldMeta);
+            AssertArchives();
         }
         finally { PersistenceFaultInjector.ClearFaults(); }
     }
