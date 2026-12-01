@@ -38,9 +38,9 @@ public sealed partial class SharedServer
             return SharedMemoryOperations.Search(snapshot, request).Select(result => result switch
             {
                 EntryResult entry => new SearchHit(snapshot.Identity.BaseName, entry.Item.Entry.Address.Value,
-                    SharedHitKind.Entry, null, entry.Score, RetrievalPreview(entry.Item.Entry.ContentPreview, entry.ContextPreview), entry.Item.Entry.Attributes ?? []),
+                    SharedHitKind.Entry, null, entry.Score, RetrievalPreview(entry.Item.Entry.Address.Value, entry.Item.Entry.ContentPreview, entry.ContextPreview), entry.Item.Entry.Attributes ?? []),
                 ChunkEntryResult chunk => new SearchHit(snapshot.Identity.BaseName, chunk.ParentItem.Entry.Address.Value,
-                    SharedHitKind.Chunk, chunk.Chunk.ChunkIndex, chunk.Score, RetrievalPreview(chunk.ParentItem.Entry.ContentPreview, chunk.ContextPreview ?? chunk.Chunk.ContentPreview), chunk.ParentItem.Entry.Attributes ?? []),
+                    SharedHitKind.Chunk, chunk.Chunk.ChunkIndex, chunk.Score, RetrievalPreview(chunk.ParentItem.Entry.Address.Value, chunk.ParentItem.Entry.ContentPreview, chunk.ContextPreview ?? chunk.Chunk.ContentPreview), chunk.ParentItem.Entry.Attributes ?? []),
                 _ => null
             }).Where(hit => hit is not null).Cast<object>().ToArray();
         }, results =>
@@ -59,7 +59,13 @@ public sealed partial class SharedServer
             SharedValidation.Members(excludeTopics, 100, 128);
         }, () => Aggregate(baseName, null, snapshot => snapshot.Memories
             .Where(item => !SharedMemoryOperations.Excluded(item.Path, excludeTopics))
-            .Select(item => (object)ListEntry(snapshot.Identity, item, mode)).ToArray(), results =>
+            .Select(item => (object)ListEntry(snapshot.Identity, item, mode))
+            .Concat(snapshot.Entries.Where(item => item.Availability == SharedDurableAvailability.Unavailable &&
+                    LegacyPersonaInventory.IsPersona(item.Path) && !SharedMemoryOperations.Excluded(item.Path, excludeTopics))
+                .Select(item => (object)new ListItem(snapshot.Identity.BaseName, item.Path, SharedListKind.Persistent,
+                    null, null, PersonaDescription(item.RelativeFile.StartsWith("agent/", StringComparison.Ordinal),
+                        null, "unavailable"), new Dictionary<string, string[]>(), [])))
+            .ToArray(), results =>
         {
             ListItem[] sorted = results.Cast<ListItem>().OrderBy(item => item.Base, StringComparer.Ordinal)
                 .ThenBy(item => item.Path, StringComparer.Ordinal).ToArray();
@@ -78,7 +84,12 @@ public sealed partial class SharedServer
             if (chunk > item.Chunks.Length) throw new SharedOperationException("SHARED_ENTRY_NOT_FOUND");
             return SharedEnvelope.Success(baseName, new RecallResult(baseName, item.Path,
                 chunk is { } index ? [item.Chunks[index - 1]] : item.Chunks.ToArray(), item.Attributes, item.Keywords, item.Created, item.Updated))
-                with { Warnings = Warnings(runtime.Snapshot) };
+                with
+                {
+                    Instruction = LegacyPersonaInventory.IsPersona(item.Path) ? LegacyPersonaInventory.Retired : null,
+                    Warnings = item.PersonaConflict ? [.. Warnings(runtime.Snapshot),
+                        new SharedWarning(baseName, LegacyPersonaInventory.Conflict, LegacyPersonaInventory.Overlap)] : Warnings(runtime.Snapshot)
+                };
         });
 
     internal SharedEnvelope Facts(string baseName, string op, string? entity, string[]? entities, string? key,
@@ -122,7 +133,8 @@ public sealed partial class SharedServer
             return SharedEnvelope.Success(baseName, result) with { Warnings = Warnings(runtime.Snapshot) };
         });
 
-    private static string RetrievalPreview(string? description, string? excerpt) =>
+    private static string RetrievalPreview(string path, string? description, string? excerpt) =>
+        (LegacyPersonaInventory.IsPersona(path) ? LegacyPersonaInventory.Retired + " " : "") +
         "Description (may be a content excerpt in older memories): " + (description is { Length: > 1500 } ? description[..1500] + " (truncated)" : description ?? "") +
         (excerpt is null ? "" : "\nExcerpt: " + excerpt) +
         "\nRecall relevant content with shared_recall for full evidence; this preview is not exhaustive.";
@@ -266,9 +278,16 @@ public sealed partial class SharedServer
             drift = files.Any(file => file.ActualSha256 is null) ? SharedDrift.Missing
                 : files.Any(file => file.ActualSha256 != file.ExpectedSha256) ? SharedDrift.Changed : SharedDrift.Unchanged;
         }
+        string? description = item.Entry?.ContentPreview ?? item.Skill?.Description ?? item.Agent?.Description;
+        if (LegacyPersonaInventory.IsPersona(item.Path))
+            description = PersonaDescription(item.IsFileEntity, description, item.PersonaConflict ? "conflict" : null);
         return new(identity.BaseName, item.Path, SharedListKind.Persistent, item.Created, item.Updated,
-            item.Entry?.ContentPreview ?? item.Skill?.Description ?? item.Agent?.Description, item.Attributes, item.Keywords, drift, files);
+            description, item.Attributes, item.Keywords, drift, files);
     }
+
+    private static string PersonaDescription(bool markdown, string? description, string? status) =>
+        $"{LegacyPersonaInventory.Retired} ({(markdown ? ".md" : ".nmp2")}{(status is null ? "" : ", " + status)})" +
+        (string.IsNullOrEmpty(description) ? "" : " " + description);
 
     private static string CanonicalFactPath(string value) => value.StartsWith('/') ? value : "/" + value;
     private static string EntityName(EntityRef entity) => entity.Key + ":" + entity.Value;
@@ -307,6 +326,7 @@ public sealed partial class SharedServer
         "SHARED_BASE_NOT_GIT_ROOT" => "The shared base root has no valid Git repository marker.",
         "SHARED_TRACKING_POLICY_DRIFT" => "Restore the project-git managed block in this shared base's .scrinia/.gitignore, then call shared_refresh.",
         "SHARED_EPHEMERAL_NOT_SUPPORTED" => "Shared bases accept persistent addresses only.",
+        LegacyPersonaInventory.Conflict => LegacyPersonaInventory.Resolution,
         "SHARED_ENTRY_NOT_FOUND" => "The requested shared entry or chunk was not found.",
         "SHARED_ENTITY_NOT_FOUND" => "The requested entity was not found.",
         "SHARED_FORMAT_READ_ONLY" => "The shared entry uses a newer read-only sidecar format.",

@@ -86,7 +86,7 @@ public sealed partial class ScriniaMcpTools
                         ?? (createIfMissing
                             ? new RawFileEntityContent<AgentFileMeta>("", existing, FileEntityContentSource.Disk)
                             : throw new FileNotFoundException($"Agent '{subject}' not found."));
-                    promoted = raw.Source == FileEntityContentSource.PromotedAgent;
+                    promoted = raw.Source == FileEntityContentSource.LegacyAgent;
                     string now = DateTimeOffset.UtcNow.ToString("o");
                     AgentFileMeta metadata = raw.Metadata is { } prior
                         ? prior with
@@ -134,57 +134,70 @@ public sealed partial class ScriniaMcpTools
 
         var store = CurrentStore;
         using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: false, cancellationToken);
-        if (!PathRouter.TryToFileEntityPath("agent", subject, store.WorkspaceRoot, out string filePath))
-            return ResponseBuilder.Error("Invalid agent config name.", ErrorCodes.InvalidParameter);
-        if (lease.CapturedAbsentWorkspace)
+        string path = $"/agent/{subject}";
+        var matches = LegacyPersonaInventory.Enumerate(store, lease, cancellationToken)
+            .Where(member => member.Address.Value.Equals(path, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var bodies = matches.Where(member => File.Exists(member.BodyPath)).ToArray();
+        if (bodies.Length == 0)
             return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);
-        if (!File.Exists(filePath))
+        var preferred = bodies.Any(member => member.IsMarkdown) ? bodies.Where(member => member.IsMarkdown).ToArray() : bodies;
+        var selected = preferred.Length == 1 ? preferred[0] : preferred.SingleOrDefault(member => member.Address.Value == path);
+        if (selected is null) return PersonaConflict();
+
+        string? content;
+        if (selected.IsMarkdown)
         {
-            lease.Dispose();
-            using WorkspaceLease mutation = EnterFileEntityAdmission(store, mutation: true, cancellationToken);
-            MemoryAddress address = MemoryAddress.Parse($"/agent/{subject}");
-            if (await PromoteLocalAgentAsync(store, address, subject, cancellationToken) && File.Exists(filePath))
-            {
-                string promoted = await File.ReadAllTextAsync(filePath, cancellationToken);
-                SessionBudget.RecordAccess($"/agent/{subject}", promoted.Length);
-                return ResponseBuilder.Success(promoted).WithPath($"/agent/{subject}").WithAction("loaded");
-            }
-
-            return ResponseBuilder.Error(
-                $"Agent '{subject}' not found.", ErrorCodes.NotFound,
-                "remember({ path: '/agent/profile', description: 'Assistant role and behavior.', content: [...] })");
+            _ = ReadSidecarMeta(selected.BodyPath, ScriniaMcpJsonContext.Default.AgentFileMeta);
+            content = await File.ReadAllTextAsync(selected.BodyPath, cancellationToken);
         }
-
-        RawFileEntityContent<AgentFileMeta>? raw = await LoadRawAgentAsync(store, subject,
-            await File.ReadAllTextAsync(filePath, cancellationToken),
-            ReadSidecarMeta(filePath, ScriniaMcpJsonContext.Default.AgentFileMeta), cancellationToken);
-        string content = (raw ?? throw new InvalidOperationException("The captured agent body is missing.")).Body;
-        SessionBudget.RecordAccess($"/agent/{subject}", content.Length);
-        return ResponseBuilder.Success(content).WithPath($"/agent/{subject}").WithAction("loaded");
+        else
+        {
+            if (InspectPersonaRecovery(store, lease, subject, cancellationToken) is { } recovery) return recovery;
+            // The shared factory suppresses first-use layout migration but uses the normal
+            // recovery-checked artifact reader. Keep unrelated legacy trees in place on recall.
+            using var nonMigrating = store is FileMemoryStore && StoreLayoutMigration.NeedsMigration(store.WorkspaceRoot)
+                ? FileMemoryStore.CreateShared(store.WorkspaceRoot) : null;
+            content = (await LoadRawAgentAsync(nonMigrating ?? store, Path.GetFileNameWithoutExtension(selected.BodyPath),
+                null, null, cancellationToken))?.Body;
+        }
+        if (content is null) return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);
+        SessionBudget.RecordAccess(selected.Address.Value, content.Length);
+        var response = matches.Length > 1
+            ? ResponseBuilder.SuccessWithWarning(content).WithInfo(LegacyPersonaInventory.Retired, LegacyPersonaInventory.Overlap)
+            : ResponseBuilder.Success(content).WithInfo(LegacyPersonaInventory.Retired);
+        return response.WithPath(selected.Address.Value).WithAction("loaded");
     }
 
     internal McpResponse ListAgents()
     {
-        using WorkspaceLease lease = EnterFileEntityAdmission(CurrentStore, mutation: false, CancellationToken.None);
-        string agentDir = PathRouter.ToFileEntityDir("agent", CurrentStore.WorkspaceRoot);
-        string[] names = !lease.CapturedAbsentWorkspace && Directory.Exists(agentDir)
-            ? Directory.GetFiles(agentDir, "*.md")
-                .Select(Path.GetFileNameWithoutExtension)
-                .Where(name => name is not null)
-                .Cast<string>()
-                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-                .ToArray()
-            : [];
-        string content = names.Length == 0
-            ? "No agents available."
-            : "Available agents:\n\n" + string.Join('\n', names.Select(name =>
+        var store = CurrentStore;
+        using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: false, CancellationToken.None);
+        var groups = LegacyPersonaInventory.Enumerate(store, lease, CancellationToken.None)
+            .GroupBy(member => member.Address.Value, StringComparer.OrdinalIgnoreCase);
+        var lines = new List<string> { LegacyPersonaInventory.Retired };
+        foreach (var group in groups)
+        {
+            string conflict = group.Count() > 1 ? ", conflict" : "";
+            foreach (var member in group)
             {
-                string? description = ReadSidecarMeta(Path.Combine(agentDir, name + ".md"),
-                    ScriniaMcpJsonContext.Default.AgentFileMeta)?.Description;
-                return $"- /agent/{name}" + FileEntityDescriptionSuffix(description);
-            }));
-        return ResponseBuilder.Success(content).WithAction("listed");
+                string? description = member.IsMarkdown && member.MetaPath is not null
+                    ? ReadSidecarMeta(member.BodyPath, ScriniaMcpJsonContext.Default.AgentFileMeta)?.Description : null;
+                lines.Add($"- {member.Address} ({Path.GetExtension(member.BodyPath)}{conflict})" + FileEntityDescriptionSuffix(description));
+            }
+        }
+        return ResponseBuilder.Success(string.Join('\n', lines)).WithAction("listed");
     }
+
+    private static McpResponse? InspectPersonaRecovery(IMemoryStore store, WorkspaceLease lease, string subject, CancellationToken ct)
+    {
+        var pending = new FileEntityTransactionCoordinator(store.WorkspaceRoot).InspectPendingEvidence(
+            lease, PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot), "agent", subject, ct);
+        return pending is null ? null : FileEntityFailureResponse(pending, $"agent/{subject}");
+    }
+
+    private static McpResponse PersonaConflict() => ResponseBuilder.Error(
+        "More than one legacy persona representation matches this address.", LegacyPersonaInventory.Conflict,
+        LegacyPersonaInventory.Resolution);
 
     internal async Task<McpResponse> DeleteAgentAsync(string subject, CancellationToken cancellationToken)
     {
@@ -192,89 +205,46 @@ public sealed partial class ScriniaMcpTools
             return ResponseBuilder.Error("Invalid agent config name.", ErrorCodes.InvalidParameter);
 
         var store = CurrentStore;
-        using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: true, cancellationToken);
-        if (!PathRouter.TryToFileEntityPath("agent", subject, store.WorkspaceRoot, out string filePath))
-            return ResponseBuilder.Error("Invalid agent config name.", ErrorCodes.InvalidParameter);
-        string metaPath = Path.ChangeExtension(filePath, ".meta.json");
-        if (!File.Exists(filePath) && !File.Exists(metaPath))
+        using WorkspaceLease lease = LegacyPersonaInventory.EnterDeletion(store, cancellationToken);
+        var matches = LegacyPersonaInventory.Enumerate(store, lease, cancellationToken)
+            .Where(member => member.Address.Value.Equals("/agent/" + subject, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (matches.Length > 1) return PersonaConflict();
+        if (matches.Length == 0)
             return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);
+        var member = matches[0];
+        if (!member.IsMarkdown)
+        {
+            if (InspectPersonaRecovery(store, lease, subject, cancellationToken) is { } recovery) return recovery;
+            if (store is not FileMemoryStore files)
+                return ResponseBuilder.Error("This store does not support deletion under workspace admission.", ErrorCodes.NotSupported);
+            files.DeleteShared(lease, member.Address, cancellationToken);
+            return ResponseBuilder.Success($"Forgot {member.Address}.").WithAction("forgotten")
+                .WithPath(member.Address.Value).WithFileChanges().WithPersistedIdentity(member.Address.Value);
+        }
 
-        string agentDir = PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot);
-        string versionsDir = Path.Combine(agentDir, "versions");
+        string filePath = member.BodyPath;
+        string name = Path.GetFileNameWithoutExtension(filePath);
+        string metaPath = Path.ChangeExtension(filePath, ".meta.json");
+        string versionsDir = Path.Combine(Path.GetDirectoryName(filePath)!, "versions");
         string[] versionPaths = Directory.Exists(versionsDir)
-            ? Directory.EnumerateFiles(versionsDir, subject + "_*")
+            ? Directory.EnumerateFiles(versionsDir, name + "_*")
                 .Where(path => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ||
                                path.EndsWith(".meta.json", StringComparison.OrdinalIgnoreCase))
                 .ToArray()
             : [];
         try
         {
-            FileEntityMutationResult result = await PublishFileEntityAsync(
-                "agent", subject, filePath, metaPath,
-                versionsDir, [], [], true, true, cancellationToken, versionPaths);
-            return FileEntitySuccessResponse(
-                result, $"Forgot /agent/{subject}.", "forgotten", $"agent/{subject}")
-                .WithPath($"/agent/{subject}");
+            var target = new FileEntityTarget("agent", name, filePath, metaPath, versionsDir);
+            FileEntityMutationResult result = await new FileEntityTransactionCoordinator(store.WorkspaceRoot)
+                .TransformUnderAdmissionAsync(target, (_, _) => ValueTask.FromResult(
+                    new FileEntityMutation("agent", name, filePath, metaPath, versionsDir, [], [], true, true, versionPaths)),
+                    lease, cancellationToken);
+            return FileEntitySuccessResponse(result, $"Forgot {member.Address}.", "forgotten", $"agent/{name}")
+                .WithPath(member.Address.Value);
         }
         catch (WholeMemoryTransactionException exception)
         {
-            return WholeMemoryFailureResponse(exception, $"agent/{subject}");
+            return WholeMemoryFailureResponse(exception, $"agent/{name}");
         }
-    }
-
-    /// <summary>
-    /// Auto-promotes a legacy <c>local:agent</c> NMP/2 entry to a first-class
-    /// <c>.scrinia/agent/{subject}.md</c> file entity on first touch, then removes the legacy
-    /// artifact. Mirrors the <c>/skill/</c> disk-first resolution so <c>/agent/</c> and
-    /// <c>/skill/</c> answer the same way once the legacy data is gone.
-    ///
-    /// <para>Promotion is TWO ORDERED STEPS, matching the <c>remember</c> file-entity publish:
-    /// <enumerate>
-    /// <item>publish the <c>.md</c> body plus its <c>.meta.json</c> sidecar through the shared
-    /// <see cref="FileEntityTransactionCoordinator"/>;</item>
-    /// <item>on <c>Created</c>/<c>Replaced</c> only, delete the legacy artifact so it can never be
-    /// served again.</item>
-    /// </enumerate>
-    /// The second read of a promoted agent finds the published file on disk and returns it
-    /// directly, so promotion is idempotent and never re-deletes. Returns <c>true</c> only when the
-    /// publish succeeded and the legacy entry was removed; <c>false</c> when there is no legacy
-    /// entry (or the publish fails), leaving the fall-through NMP/2 resolution untouched.
-    ///
-    /// <para>Shared with the bulk sweep in the follow-up task — the single promotion primitive for
-    /// every legacy <c>local:agent</c> entry.</para>
-    /// </summary>
-    internal static async Task<bool> PromoteLocalAgentAsync(
-        IMemoryStore store, MemoryAddress address, string agentSubject, CancellationToken cancellationToken)
-    {
-        RawFileEntityContent<AgentFileMeta>? raw = await LoadRawAgentAsync(
-            store, agentSubject, null, null, cancellationToken);
-        if (raw is null)
-            return false;
-        byte[] body = Encoding.UTF8.GetBytes(raw.Body);
-        string dir = PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot);
-        string bodyPath = Path.Combine(dir, agentSubject + ".md");
-        string metaPath = Path.ChangeExtension(bodyPath, ".meta.json");
-        string versionsDir = Path.Combine(dir, "versions");
-
-        FileEntityMutationResult publish;
-        try
-        {
-            publish = await new FileEntityTransactionCoordinator(store.WorkspaceRoot)
-                .ExecuteAsync(
-                    new FileEntityMutation("agent", agentSubject, bodyPath, metaPath, versionsDir, body, null, false, false),
-                    cancellationToken);
-        }
-        catch
-        {
-            return false;
-        }
-
-        if (publish.Outcome is not (WholeMemoryOutcome.Created or WholeMemoryOutcome.Replaced))
-            return false;
-
-        (string scope, string subject) = store.ResolveAddress(address);
-        store.Remove(address);
-        store.DeleteArtifact(subject, scope);
-        return true;
     }
 }

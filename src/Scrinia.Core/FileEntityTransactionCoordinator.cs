@@ -369,8 +369,25 @@ internal sealed class FileEntityTransactionCoordinator : IFileEntityTransactionC
         DurableFile.AtomicWriteAllBytes(path, RecoveryEnvelopeCodec.Serialize(envelope));
     }
 
+    internal FileEntityMutationResult? InspectPendingEvidence(WorkspaceLease lease, string directory, string entityKind,
+        string entityName, CancellationToken cancellationToken)
+    {
+        lease.AssertValid(_workspaceRoot);
+        if (!PathContainment.IsWithin(_workspaceRoot, directory))
+            throw new ScopeContainmentException(entityKind);
+        try { _ = File.GetAttributes(directory); }
+        catch (DirectoryNotFoundException) { return null; }
+        catch (FileNotFoundException) { return null; }
+        using var entityLock = FileLock.AcquireShared(Path.Combine(directory, ".lock"), TimeSpan.FromSeconds(5), cancellationToken);
+        return CheckPendingEvidence(directory, entityKind, entityName, replay: false, cancellationToken);
+    }
+
     internal FileEntityMutationResult? RecoverPendingEvidence(string directory, string entityKind, string entityName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        CheckPendingEvidence(directory, entityKind, entityName, replay: true, cancellationToken);
+
+    private FileEntityMutationResult? CheckPendingEvidence(string directory, string entityKind, string entityName,
+        bool replay, CancellationToken cancellationToken)
     {
         string[] evidencePaths = Directory.EnumerateFiles(directory, ".file-entity-*.recovery")
             .OrderBy(path => path, StringComparer.Ordinal).ToArray();
@@ -421,6 +438,11 @@ internal sealed class FileEntityTransactionCoordinator : IFileEntityTransactionC
             return new FileEntityMutationResult(WholeMemoryOutcome.RecoveryRequired, "ambiguous",
                 "Multiple file-entity recovery records claim the requested entity.",
                 new RecoveryInfo(matches[0].Path, "recoveryRequired", "resolve retained evidence", "Ambiguous recovery evidence."));
+
+        if (!replay)
+            return new FileEntityMutationResult(WholeMemoryOutcome.RecoveryRequired, matches[0].Envelope.OperationId,
+                "The file entity has pending recovery evidence.",
+                new RecoveryInfo(matches[0].Path, "recoveryRequired", "resolve retained evidence", "Recovery is pending."));
 
         try
         {

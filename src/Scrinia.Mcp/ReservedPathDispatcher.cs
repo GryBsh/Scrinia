@@ -74,6 +74,11 @@ internal sealed class ReservedPathDispatcher
         {
             return ResponseBuilder.Error(exception, "Resolve retained bundle recovery evidence before retrying.");
         }
+        catch (ScopeContainmentException)
+        {
+            return ResponseBuilder.Error("The reserved path is outside its storage directory.",
+                ErrorCodes.ScopeContainmentForbidden, "Use a contained file in the workspace.");
+        }
     }
 
     internal static ReservedPathKind Classify(MemoryAddress address)

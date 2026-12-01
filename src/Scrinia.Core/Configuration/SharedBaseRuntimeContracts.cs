@@ -157,9 +157,11 @@ public sealed class SharedBaseRuntime : ISharedBaseRuntime, IDisposable
         return new SharedBaseOperationLease(() => { _generationGate.ExitReadLock(); admission.Dispose(); });
     }
 
-    public SharedBaseMutationLease AcquireMutationLease()
+    public SharedBaseMutationLease AcquireMutationLease() => AcquireMutationLease(personaDeletion: false, CancellationToken.None);
+
+    internal SharedBaseMutationLease AcquireMutationLease(bool personaDeletion, CancellationToken ct)
     {
-        WorkspaceLease admission = Store.EnterWorkspaceMutation();
+        WorkspaceLease admission = personaDeletion ? LegacyPersonaInventory.EnterDeletion(Store, ct) : Store.EnterWorkspaceMutation(ct: ct);
         try { _generationGate.EnterWriteLock(); }
         catch { admission.Dispose(); throw; }
         return new SharedBaseMutationLease(() => { _generationGate.ExitWriteLock(); admission.Dispose(); }, admission);
@@ -492,7 +494,9 @@ internal static class DurableInventory
 
     private static void InspectMemorySidecar(string path, string relative, List<SharedDurableEntry> entries, List<string> warnings)
     {
-        string fallback = "/" + Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(path));
+        string physicalPath = "/" + relative["memories/".Length..^".meta.json".Length];
+        bool physicalPersona = LegacyPersonaInventory.IsPersona(physicalPath);
+        string fallback = physicalPersona ? physicalPath : "/" + Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(path));
         string bodyPath = path[..^".meta.json".Length] + ".nmp2";
         try
         {
@@ -500,6 +504,12 @@ internal static class DurableInventory
             JsonElement root = document.RootElement;
             string? address = ReadString(root, "address");
             string? artifactKey = ReadString(root, "artifactKey");
+            if ((physicalPersona || (address is not null && LegacyPersonaInventory.IsPersona(address))) &&
+                !string.Equals(address, physicalPath, StringComparison.OrdinalIgnoreCase))
+            {
+                AddUnavailable(entries, warnings, physicalPath, relative, "SHARED_ENTRY_CORRUPT");
+                return;
+            }
             string visiblePath = string.IsNullOrWhiteSpace(address) ? fallback : address;
             if (string.IsNullOrWhiteSpace(address) || string.IsNullOrWhiteSpace(artifactKey) || !File.Exists(bodyPath))
             {

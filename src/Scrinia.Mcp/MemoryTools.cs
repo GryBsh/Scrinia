@@ -34,6 +34,9 @@ public sealed partial class ScriniaMcpTools
         return Task.FromResult<string?>(null);
     }
 
+    private static string? NormalizePersonaInventorySelector(string? selector) =>
+        selector?.Trim() == "/agent/" ? "/agent" : selector;
+
     internal static bool TryParseLogicalAddress(string? raw, out MemoryAddress address, out McpResponse error)
     {
         address = default;
@@ -543,6 +546,7 @@ public sealed partial class ScriniaMcpTools
         }
         if (recallError is not null)
             return recallError.ToYaml();
+        path = NormalizePersonaInventorySelector(path);
         if (!TryParseLogicalAddress(path, out var parsedPath, out var addressError))
             return addressError.ToYaml();
         path = CanonicalAddress(parsedPath);
@@ -604,7 +608,7 @@ public sealed partial class ScriniaMcpTools
         try
         {
             if (!string.IsNullOrWhiteSpace(pathPrefix) &&
-                TryParseLogicalAddress(pathPrefix, out MemoryAddress reservedAddress, out _))
+                TryParseLogicalAddress(NormalizePersonaInventorySelector(pathPrefix), out MemoryAddress reservedAddress, out _))
             {
                 McpResponse? reservedResponse = await new ReservedPathDispatcher(this).DispatchAsync(
                     ReservedPathOperation.Search, reservedAddress,

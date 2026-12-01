@@ -10,7 +10,7 @@ internal enum FileEntityContentSource
 {
     Disk,
     BuiltIn,
-    PromotedAgent,
+    LegacyAgent,
 }
 
 internal sealed record RawFileEntityContent<TMeta>(
@@ -54,7 +54,7 @@ public sealed partial class ScriniaMcpTools
         {
             string artifact = await store.ReadArtifactAsync(MemoryAddress.Parse($"/agent/{name}"), ct);
             byte[] originalBody = Nmp2Strategy.Instance.Decode(artifact);
-            return new(DecodeFileEntityBody(originalBody), metadata, FileEntityContentSource.PromotedAgent)
+            return new(DecodeFileEntityBody(originalBody), metadata, FileEntityContentSource.LegacyAgent)
             {
                 SourceBodyToArchive = originalBody
             };

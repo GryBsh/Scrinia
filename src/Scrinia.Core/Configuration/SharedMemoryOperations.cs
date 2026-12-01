@@ -12,6 +12,7 @@ internal sealed record SharedMemorySnapshot(string Path, string BodyFile, string
     string[] Chunks, ArtifactEntry? Entry, SkillFileMeta? Skill, AgentFileMeta? Agent,
     SharedDurableAvailability Availability, bool InvalidReferences = false)
 {
+    internal bool PersonaConflict { get; init; }
     internal bool IsFileEntity => Entry is null;
     internal Dictionary<string, string[]> Attributes => Entry?.Attributes ?? [];
     internal string[] Keywords => Entry?.Keywords ?? [];
@@ -69,7 +70,11 @@ internal static class SharedMemoryOperations
                     null, skill, agent, item.Availability, invalidReferences));
             }
         }
-        return entries.OrderBy(item => item.Path, StringComparer.Ordinal).ToArray();
+        var overlaps = inventory.Where(item => LegacyPersonaInventory.IsPersona(item.Path))
+            .GroupBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return entries.Select(item => overlaps.Contains(item.Path) ? item with { PersonaConflict = true } : item)
+            .OrderBy(item => item.Path, StringComparer.Ordinal).ThenByDescending(item => item.IsFileEntity).ToArray();
     }
 
     internal static SharedMemorySnapshot RequireEntry(SharedBaseSnapshot snapshot, MemoryAddress address)
@@ -77,6 +82,15 @@ internal static class SharedMemoryOperations
         SharedDurableEntry? unavailable = snapshot.Entries.FirstOrDefault(item =>
             item.Path.Equals(address.Value, StringComparison.OrdinalIgnoreCase) && item.Availability == SharedDurableAvailability.Unavailable);
         if (unavailable is not null) throw new SharedOperationException(unavailable.ErrorCode ?? "SHARED_ENTRY_CORRUPT");
+        if (LegacyPersonaInventory.IsPersona(address.Value))
+        {
+            var candidates = snapshot.Memories.Where(item => item.Path.Equals(address.Value, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (candidates.Any(item => item.IsFileEntity)) candidates = candidates.Where(item => item.IsFileEntity).ToArray();
+            if (candidates.Length == 0) throw new SharedOperationException("SHARED_ENTRY_NOT_FOUND");
+            if (candidates.Length == 1) return candidates[0];
+            var exact = candidates.Where(item => item.Path == address.Value).ToArray();
+            return exact.Length == 1 ? exact[0] : throw new SharedOperationException(LegacyPersonaInventory.Conflict);
+        }
         return snapshot.Memories.FirstOrDefault(item => item.Path.Equals(address.Value, StringComparison.OrdinalIgnoreCase))
             ?? throw new SharedOperationException("SHARED_ENTRY_NOT_FOUND");
     }
@@ -106,12 +120,15 @@ internal static class SharedMemoryOperations
         if (address.Value.Split('/').Skip(1).SkipLast(1).Any(segment =>
             segment.Equals("versions", StringComparison.OrdinalIgnoreCase)))
             throw new SharedOperationException("INVALID_PATH");
-        using SharedBaseMutationLease lease = runtime.AcquireMutationLease();
+        bool personaDeletion = operation == "forget" && LegacyPersonaInventory.IsPersona(address.Value);
+        using SharedBaseMutationLease lease = runtime.AcquireMutationLease(personaDeletion, ct);
         // Logical slash addresses are not physical paths. Validate root/freshness now;
         // CommitMutationUnderLease checks the resolved physical targets before publication.
         SharedMutationPreflight preflight = runtime.RevalidateBeforeMutation(null, null);
         if (!preflight.IsSafe) throw new SharedOperationException(preflight.ErrorCode!);
         SharedBaseSnapshot snapshot = runtime.Snapshot;
+        if (personaDeletion && snapshot.Entries.Count(item => item.Path.Equals(address.Value, StringComparison.OrdinalIgnoreCase)) > 1)
+            throw new SharedOperationException(LegacyPersonaInventory.Conflict);
         SharedMemorySnapshot? existing = null;
         try { existing = RequireEntry(snapshot, address); }
         catch (SharedOperationException exception) when (exception.Code == "SHARED_ENTRY_NOT_FOUND" && operation is "remember" or "append") { }

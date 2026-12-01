@@ -64,31 +64,17 @@ public class SkillPathAuthorityTests
     }
 
     [Fact]
-    public async Task MemoryRecall_AutoPromotesAndDeletesLegacyLocalAgentEntry()
+    public async Task MemoryRecall_RepeatedlyReadsLegacyLocalAgentEntryInPlace()
     {
         using var scope = new TestHelpers.StoreScope();
-        var store = TestHelpers.Store;
-
-        // A legacy local:agent entry with no sidecar — exactly what old builds stored.
-        await store.WriteArtifactAsync("ghost", "local:agent", Nmp2ChunkedEncoder.Encode("legacy agent body"), ct: CancellationToken.None);
-
-        string result = await Tools().MemoryRecall(path: "/agent/ghost");
-
-        result.Should().Contain("legacy agent body",
-            because: "the promoted file serves the legacy body");
-
-        string published = Path.Combine(PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot), "ghost.md");
-        File.Exists(published).Should().BeTrue(
-            because: "promotion publishes the .md file entity to the agent directory");
-
-        await FluentActions.Invoking(() =>
-                store.ReadArtifactAsync(MemoryAddress.Parse("/agent/ghost"), CancellationToken.None))
-            .Should().ThrowAsync<FileNotFoundException>(
-            because: "promotion deletes the legacy NMP/2 entry after publishing");
-
-        string second = await Tools().MemoryRecall(path: "/agent/ghost");
-        second.Should().Contain("legacy agent body",
-            because: "the second recall reads the published file on disk, not re-promote or re-delete");
+        await LegacyPersonaFixture.SeedLegacyAsync(TestHelpers.Store, "ghost", "legacy agent body");
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        for (int i = 0; i < 2; i++)
+        {
+            string result = await Tools().MemoryRecall("/agent/ghost");
+            result.Should().Contain("legacy agent body");
+            LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
+        }
     }
 
     [Fact]
