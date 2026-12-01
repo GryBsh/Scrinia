@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using FluentAssertions;
+using Microsoft.Extensions.Time.Testing;
 using Scrinia.Core.Resilience;
 
 namespace Scrinia.Tests;
@@ -196,54 +197,20 @@ public sealed class RetryPolicyTests
     [Fact]
     public async Task ExecuteAsync_BackoffIncreases()
     {
-        var delays = new List<TimeSpan>();
+        var clock = new ResilienceTestClock();
         int calls = 0;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        TimeSpan lastTime = TimeSpan.Zero;
+        var pending = RetryPolicy.ExecuteAsync(
+            () => Task.FromResult(++calls),
+            value => value <= 3,
+            new RetryOptions(MaxRetries: 3, BaseDelayMs: 50), null, default, clock);
 
-        await RetryPolicy.ExecuteAsync(
-            () =>
-            {
-                calls++;
-                var now = sw.Elapsed;
-                if (calls > 1) delays.Add(now - lastTime);
-                lastTime = now;
-                return Task.FromResult(calls <= 3 ? -1 : 1);
-            },
-            r => r == -1,
-            new RetryOptions(MaxRetries: 3, BaseDelayMs: 50));
-
-        delays.Should().HaveCount(3);
-
-        // Each delay is asserted against its OWN lower bound rather than compared to another
-        // measured delay, and that distinction is the whole point.
-        //
-        // `RetryPolicy.ComputeDelay` is `baseDelay * 2^attempt + jitter[0, baseDelay)`, so with a
-        // 50ms base the computed values fall in [50,100), [100,150) and [200,250) — ranges that
-        // cannot overlap, so `delays[2] > delays[0]` is true of the POLICY by construction. What
-        // these numbers actually measure is wall clock, which is the computed delay PLUS however
-        // long the thread pool took to resume the continuation. Under a loaded parallel test host
-        // that scheduling penalty is unbounded, and it lands on each sample independently: a 250ms
-        // stall on the first sample and none on the third inverts the comparison and fails a test
-        // about arithmetic that never went wrong. That is the observed flake — caught by name on
-        // 2026-08-20 during a full-solution run.
-        //
-        // Scheduling noise is ONE-DIRECTIONAL: it can only make an observed delay longer, never
-        // shorter. So a lower bound per delay is immune to it by construction, while any
-        // comparison between two noisy samples is not. The bounds also pin growth more tightly
-        // than the old assertion did — it only related delays[2] to delays[0] and said nothing
-        // about delays[1].
-        //
-        // The 10% slack absorbs timer granularity (Task.Delay resolves on a ~15.6ms tick on
-        // Windows), not load. Collapsing ComputeDelay to a constant still fails these: a flat 50ms
-        // would have to pick up 130ms of scheduling delay to reach the third bound.
-        delays[0].Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(45),
-            because: "attempt 0 sleeps baseDelay (50ms) plus jitter, and scheduling only adds");
-        delays[1].Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(90),
-            because: "attempt 1 doubles to 100ms — the step the old assertion never checked");
-        delays[2].Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(180),
-            because: "attempt 2 doubles again to 200ms; a backoff that stopped growing cannot "
-                   + "reach this without 130ms of scheduling delay landing on exactly this sample");
+        foreach (int minimum in new[] { 50, 100, 200 })
+        {
+            var due = await clock.NextDelayAsync();
+            Assert.InRange(due, TimeSpan.FromMilliseconds(minimum), TimeSpan.FromMilliseconds(minimum + 49));
+            clock.Advance(due);
+        }
+        Assert.Equal(4, await pending.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
@@ -296,9 +263,9 @@ public sealed class RetryPolicyTests
     public async Task ExecuteAsync_RetryAfterHeader_Respected()
     {
         int calls = 0;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var clock = new ResilienceTestClock();
 
-        var result = await RetryPolicy.ExecuteAsync(
+        var pending = RetryPolicy.ExecuteAsync(
             () =>
             {
                 calls++;
@@ -309,12 +276,15 @@ public sealed class RetryPolicyTests
                 return Task.FromResult(response);
             },
             r => TransientDetector.IsTransient(r),
-            new RetryOptions(MaxRetries: 3, BaseDelayMs: 1));
+            new RetryOptions(MaxRetries: 3, BaseDelayMs: 1), null, default, clock);
+
+        var due = await clock.NextDelayAsync();
+        Assert.Equal(TimeSpan.FromMilliseconds(200), due);
+        clock.Advance(due);
+        using var result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
 
         result.StatusCode.Should().Be(HttpStatusCode.OK);
         calls.Should().Be(2);
-        // Should have waited at least the Retry-After duration
-        sw.Elapsed.TotalMilliseconds.Should().BeGreaterThan(150);
     }
 }
 
@@ -393,13 +363,12 @@ public sealed class CircuitBreakerTests
     [Fact]
     public void CooldownExpired_TransitionsToHalfOpen()
     {
-        // Use a 1-second cooldown so we can test the transition
-        var cb = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 1, CooldownSeconds: 1));
+        var clock = new FakeTimeProvider();
+        var cb = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 1, CooldownSeconds: 1), clock);
         cb.RecordFailure();
         cb.State.Should().Be(CircuitState.Open);
 
-        // Wait for cooldown to expire
-        Thread.Sleep(1100);
+        clock.Advance(TimeSpan.FromSeconds(1));
 
         cb.State.Should().Be(CircuitState.HalfOpen);
         cb.AllowRequest().Should().BeTrue(); // HalfOpen allows requests
@@ -408,9 +377,10 @@ public sealed class CircuitBreakerTests
     [Fact]
     public void HalfOpen_SuccessClosesCircuit()
     {
-        var cb = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 1, CooldownSeconds: 1));
+        var clock = new FakeTimeProvider();
+        var cb = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 1, CooldownSeconds: 1), clock);
         cb.RecordFailure();
-        Thread.Sleep(1100);
+        clock.Advance(TimeSpan.FromSeconds(1));
         cb.State.Should().Be(CircuitState.HalfOpen);
 
         cb.RecordSuccess();
@@ -420,9 +390,10 @@ public sealed class CircuitBreakerTests
     [Fact]
     public void HalfOpen_FailureReopensCircuit()
     {
-        var cb = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 1, CooldownSeconds: 1));
+        var clock = new FakeTimeProvider();
+        var cb = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 1, CooldownSeconds: 1), clock);
         cb.RecordFailure();
-        Thread.Sleep(1100);
+        clock.Advance(TimeSpan.FromSeconds(1));
         cb.State.Should().Be(CircuitState.HalfOpen);
 
         cb.RecordFailure();

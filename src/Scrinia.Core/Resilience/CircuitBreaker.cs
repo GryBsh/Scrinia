@@ -8,19 +8,27 @@ public enum CircuitState { Closed, Open, HalfOpen }
 
 /// <summary>
 /// Per-provider circuit breaker. Tracks consecutive failures and prevents
-/// calling a dead service. Thread-safe via Interlocked operations.
+/// calling a dead service.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "The caller owns and disposes the half-open trial. The breaker only tracks its identity.")]
 public sealed class CircuitBreaker
 {
+    private readonly Lock _gate = new();
     private readonly int _threshold;
     private readonly TimeSpan _cooldown;
+    private readonly TimeProvider _timeProvider;
     private int _consecutiveFailures;
-    private long _openedAtTicks; // 0 = not open
-    private int _state; // CircuitState as int for Interlocked
-    private int _trialInFlight; // 0 = free, 1 = a trial is probing
+    private long? _openedAt;
+    private HalfOpenTrial? _trial;
 
     public CircuitBreaker(CircuitBreakerOptions? options = null)
+        : this(options, TimeProvider.System) { }
+
+    public CircuitBreaker(CircuitBreakerOptions? options, TimeProvider timeProvider)
     {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        _timeProvider = timeProvider;
         options ??= new CircuitBreakerOptions();
         _threshold = options.Threshold;
         _cooldown = TimeSpan.FromSeconds(options.CooldownSeconds);
@@ -31,11 +39,15 @@ public sealed class CircuitBreaker
     {
         get
         {
-            var s = (CircuitState)Volatile.Read(ref _state);
-            if (s == CircuitState.Open && CooldownExpired())
-                return CircuitState.HalfOpen;
-            return s;
+            lock (_gate) return GetState();
         }
+    }
+
+    // Read under _gate so each elapsed-time check observes a single opening.
+    private CircuitState GetState()
+    {
+        if (_openedAt is not { } openedAt) return CircuitState.Closed;
+        return _timeProvider.GetElapsedTime(openedAt) >= _cooldown ? CircuitState.HalfOpen : CircuitState.Open;
     }
 
     /// <summary>Check if a request should be allowed. Throws if circuit is open.</summary>
@@ -55,12 +67,15 @@ public sealed class CircuitBreaker
     /// </summary>
     internal HalfOpenTrial? EnterRequest()
     {
-        var state = State;
-        if (state == CircuitState.Closed)
-            return null;
-        if (state == CircuitState.HalfOpen && TryEnterHalfOpen() is { } trial)
-            return trial;
-        throw new CircuitBreakerOpenException(_cooldown);
+        lock (_gate)
+        {
+            return GetState() switch
+            {
+                CircuitState.Closed => null,
+                CircuitState.HalfOpen when _trial is null => _trial = new HalfOpenTrial(this),
+                _ => throw new CircuitBreakerOpenException(_cooldown)
+            };
+        }
     }
 
     /// <summary>
@@ -74,48 +89,53 @@ public sealed class CircuitBreaker
     /// </summary>
     public HalfOpenTrial? TryEnterHalfOpen()
     {
-        if (State != CircuitState.HalfOpen) return null;
-        if (Interlocked.CompareExchange(ref _trialInFlight, 1, 0) != 0) return null;
-        return new HalfOpenTrial(this);
+        lock (_gate)
+        {
+            if (GetState() != CircuitState.HalfOpen || _trial is not null) return null;
+            return _trial = new HalfOpenTrial(this);
+        }
     }
 
     /// <summary>Record a successful operation. Resets failure count, closes circuit.</summary>
     /// <remarks>The half-open trial slot is released by disposing the <see cref="HalfOpenTrial"/> token, not here.</remarks>
     public void RecordSuccess()
     {
-        Interlocked.Exchange(ref _consecutiveFailures, 0);
-        Interlocked.Exchange(ref _state, (int)CircuitState.Closed);
-        Interlocked.Exchange(ref _openedAtTicks, 0);
+        lock (_gate)
+        {
+            _consecutiveFailures = 0;
+            _openedAt = null;
+        }
     }
 
     /// <summary>Record a failed operation. Opens circuit if threshold reached.</summary>
     /// <remarks>The half-open trial slot is released by disposing the <see cref="HalfOpenTrial"/> token, not here.</remarks>
     public void RecordFailure()
     {
-        int failures = Interlocked.Increment(ref _consecutiveFailures);
-        if (failures >= _threshold)
+        lock (_gate)
         {
-            Interlocked.Exchange(ref _state, (int)CircuitState.Open);
-            Interlocked.Exchange(ref _openedAtTicks, DateTime.UtcNow.Ticks);
+            if (++_consecutiveFailures >= _threshold)
+                _openedAt = _timeProvider.GetTimestamp();
         }
     }
 
     /// <summary>Manually reset the circuit to closed state.</summary>
     public void Reset()
     {
-        Interlocked.Exchange(ref _consecutiveFailures, 0);
-        Interlocked.Exchange(ref _state, (int)CircuitState.Closed);
-        Interlocked.Exchange(ref _openedAtTicks, 0);
-        Interlocked.Exchange(ref _trialInFlight, 0);
+        lock (_gate)
+        {
+            _consecutiveFailures = 0;
+            _openedAt = null;
+            _trial = null;
+        }
     }
 
-    private void ReleaseTrial() => Interlocked.Exchange(ref _trialInFlight, 0);
-
-    private bool CooldownExpired()
+    private void ReleaseTrial(HalfOpenTrial trial)
     {
-        long openedAt = Volatile.Read(ref _openedAtTicks);
-        if (openedAt == 0) return false;
-        return (DateTime.UtcNow.Ticks - openedAt) >= _cooldown.Ticks;
+        lock (_gate)
+        {
+            // Reset may already have admitted a different trial.
+            if (_trial == trial) _trial = null;
+        }
     }
 
     /// <summary>
@@ -129,7 +149,7 @@ public sealed class CircuitBreaker
 
         internal HalfOpenTrial(CircuitBreaker owner) => _owner = owner;
 
-        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.ReleaseTrial();
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.ReleaseTrial(this);
     }
 }
 

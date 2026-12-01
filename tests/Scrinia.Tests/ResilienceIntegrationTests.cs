@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.Extensions.Time.Testing;
 using Scrinia.Core.Resilience;
 
 namespace Scrinia.Tests;
@@ -216,7 +217,8 @@ public sealed class ResilienceIntegrationTests
     [Fact]
     public async Task FullLifecycle_CircuitOpensRecoversThenCloses()
     {
-        var cb = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 2, CooldownSeconds: 1));
+        var clock = new FakeTimeProvider();
+        var cb = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 2, CooldownSeconds: 1), clock);
         var retryOptions = new RetryOptions(MaxRetries: 0, BaseDelayMs: 1);
 
         // Trip the circuit with 2 failures
@@ -231,8 +233,7 @@ public sealed class ResilienceIntegrationTests
         }
         cb.State.Should().Be(CircuitState.Open);
 
-        // Wait for cooldown
-        await Task.Delay(1100);
+        clock.Advance(TimeSpan.FromSeconds(1));
         cb.State.Should().Be(CircuitState.HalfOpen);
 
         // Successful probe closes the circuit

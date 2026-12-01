@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Scrinia.Core.Embeddings.Providers;
 using Scrinia.Core.Resilience;
 
@@ -51,7 +52,7 @@ public sealed class ProviderResilienceRegressionTests
             "positive-infinity" => [float.PositiveInfinity],
             _ => [float.NegativeInfinity]
         };
-        var breaker = OpenBreaker();
+        var breaker = OpenBreaker(out _);
         using var provider = new ControlledProvider(breaker) { Vectors = [invalid] };
 
         Assert.Null(await Embed(provider, batch));
@@ -80,7 +81,7 @@ public sealed class ProviderResilienceRegressionTests
     [InlineData(true)]
     public async Task HalfOpen_SingleAndBatchShareOneProbe(bool batchProbe)
     {
-        var breaker = OpenBreaker();
+        var breaker = OpenBreaker(out _);
         using var provider = new ControlledProvider(breaker) { Gate = NewSignal() };
         var probe = Embed(provider, batchProbe);
         await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -114,7 +115,7 @@ public sealed class ProviderResilienceRegressionTests
     [InlineData(true, "null")]
     public async Task HalfOpen_UnsuccessfulProbeReleasesPermitWithoutSuccess(bool batchProbe, string outcome)
     {
-        var breaker = OpenBreaker();
+        var breaker = OpenBreaker(out var clock);
         using var provider = new ControlledProvider(breaker);
         using var cts = new CancellationTokenSource();
         provider.Status = outcome switch
@@ -139,6 +140,11 @@ public sealed class ProviderResilienceRegressionTests
             Assert.Null(await Embed(provider, batchProbe));
         }
 
+        if (outcome == "server")
+        {
+            Assert.Equal(CircuitState.Open, breaker.State);
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
         Assert.Equal(CircuitState.HalfOpen, breaker.State);
         provider.Status = HttpStatusCode.OK;
         provider.ParseError = false;
@@ -184,10 +190,12 @@ public sealed class ProviderResilienceRegressionTests
     private static async Task<float[]?> Embed(ResilientEmbeddingProvider provider, bool batch, CancellationToken ct = default) =>
         batch ? (await provider.EmbedBatchAsync(["text"], ct))?[0] : await provider.EmbedAsync("text", ct);
 
-    private static CircuitBreaker OpenBreaker()
+    private static CircuitBreaker OpenBreaker(out FakeTimeProvider clock)
     {
-        var breaker = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 1, CooldownSeconds: 0));
+        clock = new FakeTimeProvider();
+        var breaker = new CircuitBreaker(new CircuitBreakerOptions(Threshold: 1, CooldownSeconds: 1), clock);
         breaker.RecordFailure();
+        clock.Advance(TimeSpan.FromSeconds(1));
         return breaker;
     }
 

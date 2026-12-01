@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Http.Headers;
 using Microsoft.Extensions.Logging;
 
@@ -17,20 +17,34 @@ public sealed record RetryOptions
     }
 }
 
-    /// <summary>Retry with exponential backoff and jitter.</summary>
-    public static class RetryPolicy
-    {
-        /// <summary>Absolute ceiling on a single retry backoff. Caps exponential growth so an
-        /// extreme configured BaseDelayMs can't produce a multi-hour wait on the last retry.</summary>
-        private const long MaxDelayMs = 5L * 60 * 1000;
+/// <summary>Retry with exponential backoff and jitter.</summary>
+public static class RetryPolicy
+{
+    /// <summary>Absolute ceiling on a single retry backoff. Caps exponential growth so an
+    /// extreme configured BaseDelayMs can't produce a multi-hour wait on the last retry.</summary>
+    private const long MaxDelayMs = 5L * 60 * 1000;
+
     /// <summary>Execute an async operation with retry on transient failures.</summary>
-    public static async Task<T> ExecuteAsync<T>(
+    public static Task<T> ExecuteAsync<T>(
         Func<Task<T>> operation,
         Func<T, bool> isTransient,
         RetryOptions? options = null,
         ILogger? logger = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ExecuteAsync(operation, isTransient, options, logger, ct, TimeProvider.System);
+
+    /// <summary>Execute an async operation with retry delays measured by the supplied clock.</summary>
+    [SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
+        Justification = "The required clock extends the existing parameter order without changing overload resolution.")]
+    public static async Task<T> ExecuteAsync<T>(
+        Func<Task<T>> operation,
+        Func<T, bool> isTransient,
+        RetryOptions? options,
+        ILogger? logger,
+        CancellationToken ct,
+        TimeProvider timeProvider)
     {
+        ArgumentNullException.ThrowIfNull(timeProvider);
         options ??= new RetryOptions();
 
         for (int attempt = 0; ; attempt++)
@@ -44,7 +58,7 @@ public sealed record RetryOptions
             {
                 var delay = ComputeDelay(attempt, options.BaseDelayMs);
                 logger?.LogWarning(ex, "Retry {Attempt}/{Max} after {Delay}ms (exception)", attempt + 1, options.MaxRetries, delay.TotalMilliseconds);
-                await Task.Delay(delay, ct);
+                await Task.Delay(delay, timeProvider, ct);
                 continue;
             }
 
@@ -54,11 +68,11 @@ public sealed record RetryOptions
             // Transient result — compute delay, check Retry-After if HttpResponseMessage
             var retryDelay = ComputeDelay(attempt, options.BaseDelayMs);
             if (result is HttpResponseMessage httpResponse)
-                retryDelay = GetRetryAfterDelay(httpResponse.Headers, retryDelay);
+                retryDelay = GetRetryAfterDelay(httpResponse.Headers, retryDelay, timeProvider);
 
             logger?.LogWarning("Retry {Attempt}/{Max} after {Delay}ms (transient response)", attempt + 1, options.MaxRetries, retryDelay.TotalMilliseconds);
             if (result is IDisposable d) d.Dispose();
-            await Task.Delay(retryDelay, ct);
+            await Task.Delay(retryDelay, timeProvider, ct);
         }
     }
 
@@ -67,8 +81,18 @@ public sealed record RetryOptions
         Func<T> operation,
         Func<T, bool> isTransient,
         RetryOptions? options = null,
-        ILogger? logger = null)
+        ILogger? logger = null) =>
+        Execute(operation, isTransient, options, logger, TimeProvider.System);
+
+    /// <summary>Execute a synchronous operation with retry delays measured by the supplied clock.</summary>
+    public static T Execute<T>(
+        Func<T> operation,
+        Func<T, bool> isTransient,
+        RetryOptions? options,
+        ILogger? logger,
+        TimeProvider timeProvider)
     {
+        ArgumentNullException.ThrowIfNull(timeProvider);
         options ??= new RetryOptions();
 
         for (int attempt = 0; ; attempt++)
@@ -82,7 +106,7 @@ public sealed record RetryOptions
             {
                 var delay = ComputeDelay(attempt, options.BaseDelayMs);
                 logger?.LogWarning(ex, "Retry {Attempt}/{Max} after {Delay}ms (exception)", attempt + 1, options.MaxRetries, (int)delay.TotalMilliseconds);
-                Thread.Sleep(delay);
+                Task.Delay(delay, timeProvider).GetAwaiter().GetResult();
                 continue;
             }
 
@@ -92,7 +116,7 @@ public sealed record RetryOptions
             var retryDelay = ComputeDelay(attempt, options.BaseDelayMs);
             logger?.LogWarning("Retry {Attempt}/{Max} after {Delay}ms (transient result)", attempt + 1, options.MaxRetries, (int)retryDelay.TotalMilliseconds);
             if (result is IDisposable d) d.Dispose();
-            Thread.Sleep(retryDelay);
+            Task.Delay(retryDelay, timeProvider).GetAwaiter().GetResult();
         }
     }
 
@@ -105,7 +129,7 @@ public sealed record RetryOptions
         return TimeSpan.FromMilliseconds(cappedMs);
     }
 
-    private static TimeSpan GetRetryAfterDelay(HttpResponseHeaders headers, TimeSpan fallback)
+    private static TimeSpan GetRetryAfterDelay(HttpResponseHeaders headers, TimeSpan fallback, TimeProvider timeProvider)
     {
         if (headers.RetryAfter is null) return fallback;
 
@@ -114,7 +138,7 @@ public sealed record RetryOptions
 
         if (headers.RetryAfter.Date is { } date)
         {
-            var wait = date - DateTimeOffset.UtcNow;
+            var wait = date - timeProvider.GetUtcNow();
             return wait > fallback ? wait : fallback;
         }
 

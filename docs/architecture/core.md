@@ -652,20 +652,17 @@ Classifies failures as transient (retryable) or permanent:
 
 ### RetryPolicy
 
-Static class with async and sync retry methods using exponential backoff with jitter:
-- **Backoff formula**: `baseDelayMs * 2^attempt + random(0, baseDelayMs)`
-- **Retry-After header**: Honored when the response is `HttpResponseMessage` (uses the longer of computed delay or header value)
-- **Exception retry**: Catches transient exceptions (via `TransientDetector`) and retries up to `MaxRetries`
-- **Result retry**: Caller provides `isTransient` predicate for result-based retry decisions
+Sync and async retries use exponential backoff plus integer jitter. Attempt zero starts at `baseDelayMs`. Each retry doubles the base and adds a random value from zero through `baseDelayMs - 1`, with a five-minute cap on the computed delay. Both paths retry exceptions classified by `TransientDetector` and results selected by the caller's predicate, up to `MaxRetries` times.
+
+Async retries of transient HTTP responses use the longer of the computed delay and the server's `Retry-After`, including server delays over five minutes. A delta specifies the wait directly. An HTTP date is compared with the clock's `GetUtcNow()`.
+
+The existing overloads use `TimeProvider.System`. Pass a `TimeProvider` as the final argument of the extended overloads to control retry timers. Async delays observe the supplied cancellation token. Sync retries block until their timer fires.
 
 ### CircuitBreaker
 
-Per-provider circuit breaker with three states:
-- **Closed**: Normal operation. Consecutive failures tracked via `Interlocked` operations.
-- **Open**: Failures reached threshold. All requests rejected with `CircuitBreakerOpenException`. Transitions to HalfOpen after cooldown expires.
-- **HalfOpen**: Cooldown expired. Next request is a probe — success closes the circuit, failure re-opens it.
+Consecutive failures open the circuit when they reach the configured threshold. The breaker timestamps each opening with `TimeProvider.GetTimestamp()`. Once `GetElapsedTime()` reaches the cooldown, the circuit is half-open and a single caller can hold a probe token. UTC clock adjustments have no effect on cooldown. The default constructor uses the system clock. The two-argument constructor accepts an options value and a clock.
 
-Thread-safe via `Interlocked` and `Volatile` operations (no locks).
+A single lock protects the failure count, opening timestamp and probe admission. A success closes the circuit. Disposing the probe token releases its slot, and a manual reset closes the breaker and clears the slot.
 
 ### CircuitBreakerRegistry
 
