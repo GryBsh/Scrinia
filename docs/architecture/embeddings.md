@@ -22,6 +22,26 @@ scri CLI + MCP tools
 the corresponding search contributor and event sink. The optional plugin keeps GPU/native model
 dependencies outside the CLI process; `McpPluginHost` communicates with it over stdio.
 
+## Configuration
+
+The CLI resolves embedding settings from the single-underscore environment variable, the
+double-underscore form, the workspace file, and then the built-in default. An empty value
+counts as set. The CLI, Vulkan plugin library, and plugin executable share the same reader.
+It parses each field independently and uses invariant numeric formats. A malformed field
+uses its own default, and the other valid fields still apply. Configuration warnings on
+stderr identify the key, code, and expected type without displaying the configured value.
+
+Chunk windows require a positive size and nonnegative overlap. If the resulting overlap
+equals or exceeds the window size, the pair returns to 1200 characters and 200 characters.
+A nonpositive chunk cap returns to 500, and a cap above 999 clamps to 999. HTTP retries clamp
+to 0–10 and the base delay clamps to 1–10,000 milliseconds. A nonpositive circuit threshold or
+negative cooldown uses the field default. See the [CLI configuration reference](../cli-reference.md#embedding-provider-settings)
+for the provider and resilience settings.
+
+The plugin executable reads the existing transport allowlist. OpenAI API keys travel
+through the child's environment, and allowlisted nonsecret settings travel through its
+arguments.
+
 ## Provider contract
 
 `IEmbeddingProvider` exposes `IsAvailable`, `Dimensions`, `Signature`, `EmbedAsync`, and

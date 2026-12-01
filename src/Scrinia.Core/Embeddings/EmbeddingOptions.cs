@@ -113,9 +113,7 @@ public sealed class EmbeddingOptions
 
     /// <summary>
     /// Clamps <see cref="MaxChunksPerMemory"/> to <see cref="MaxChunksPerMemoryCeiling"/>, returning
-    /// <c>true</c> when it had to. Called by <see cref="NormalizeGuardrails"/>; kept public because
-    /// <see cref="PluginConfigProtocol"/> and the Vulkan plugin's own startup path call it directly
-    /// rather than the full guardrail set.
+    /// <c>true</c> when it had to. Used by <see cref="NormalizeGuardrails"/>.
     ///
     /// <para>Without it, an out-of-range config value reaches <see cref="MemoryVectorIndexer"/>'s
     /// constructor and throws from wherever that construction happens: swallowed into a generic

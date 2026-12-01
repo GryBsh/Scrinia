@@ -562,9 +562,9 @@ composed embedding signature changed (provider, model, chunk size, or overlap).
 |---|---|---|
 | `Scrinia:Embeddings:Provider` | `model2vec` | Provider: `model2vec`, `ollama`, `openai`, `voyageai`, `azure`, `google`, or `none`. HTTP providers skip the built-in Model2Vec + Vulkan plugin entirely. |
 | `Scrinia:Embeddings:SemanticWeight` | `50.0` | Multiplier applied to cosine similarity in hybrid scoring. |
-| `Scrinia:Embeddings:ChunkSize` | `1200` | Sliding-window size in characters for chunked embeddings. Roughly 300 tokens for English. |
-| `Scrinia:Embeddings:ChunkOverlap` | `200` | Overlap in characters between adjacent windows. Must be strictly less than `ChunkSize`; a value at or above it reverts both keys to their defaults with a warning. |
-| `Scrinia:Embeddings:MaxChunksPerMemory` | `500` | Safety cap on chunks per memory; excess tail is dropped from embed (BM25 still indexes full text). **Maximum 999** — larger values clamp to 999 with a warning. See the note below. |
+| `Scrinia:Embeddings:ChunkSize` | `1200` | Positive sliding-window size in characters for chunked embeddings. Roughly 300 tokens at the default size for English. |
+| `Scrinia:Embeddings:ChunkOverlap` | `200` | Nonnegative overlap in characters between adjacent windows. If the resulting overlap equals or exceeds the window size, both settings revert to their defaults. |
+| `Scrinia:Embeddings:MaxChunksPerMemory` | `500` | Safety cap on chunks per memory. Nonpositive values revert to 500 and values above 999 clamp to 999. BM25 still indexes the full text. |
 | `Scrinia:Embeddings:OllamaBaseUrl` | `http://localhost:11434` | Ollama API endpoint. |
 | `Scrinia:Embeddings:OllamaModel` | `all-minilm` | Ollama embedding model name. |
 | `Scrinia:Embeddings:OpenAi*` | — | `ApiKey`, `Model`, `BaseUrl` for OpenAI / compatible. |
@@ -729,6 +729,9 @@ Settings are resolved in priority order:
 2. **Config file** -- `.scrinia/config.json` in the workspace root
 3. **Default value** (lowest)
 
+An explicitly empty value wins at its configured priority. Embedding settings that require a number
+or boolean use the field default when parsing fails.
+
 The config file is read once per process and cached, so a change written by another process is not
 picked up by an already-running one. That costs nothing for CLI commands, where every invocation is
 a fresh process; restart a long-running `scri serve` after `scri config set`.
@@ -745,6 +748,14 @@ a fresh process; restart a long-running `scri serve` after `scri config set`.
 |-----|---------|-------------|
 | `Scrinia:Embeddings:Provider` | `model2vec` | Provider: `model2vec`, `ollama`, `openai`, `voyageai`, `azure`, `google`, `none` |
 | `Scrinia:Embeddings:SemanticWeight` | `50.0` | Semantic score weight in hybrid search |
+| `Scrinia:Embeddings:MaxRetries` | `3` | Additional attempts after a transient HTTP failure. Values clamp to the range 0–10. Set to 0 for one attempt. |
+| `Scrinia:Embeddings:RetryBaseDelayMs` | `200` | Base for exponential backoff, in milliseconds. Values clamp to the range 1–10,000. |
+| `Scrinia:Embeddings:CircuitBreakerThreshold` | `5` | Consecutive failures before the HTTP circuit breaker opens. Must be positive. |
+| `Scrinia:Embeddings:CircuitBreakerCooldownSeconds` | `30` | Seconds before the HTTP circuit allows a trial request. Must be nonnegative. |
+
+Numeric values use invariant parsing. A malformed value uses its field's default, and other
+valid settings still apply. The CLI reports the affected key, diagnostic code, and expected
+type on stderr.
 
 ### Model2Vec Provider (Default)
 
@@ -857,7 +868,7 @@ Uses the Google Gemini embedContent API.
 | `Scrinia:Embeddings:GoogleApiKey` | (none) | Google API key (required) |
 | `Scrinia:Embeddings:GoogleModel` | `gemini-embedding-001` | Gemini embedding model |
 | `Scrinia:Embeddings:GoogleBaseUrl` | `https://generativelanguage.googleapis.com` | Gemini API base URL |
-| `Scrinia:Embeddings:GoogleDimensions` | `0` | Output dimensions (0 = model default, 3072) |
+| `Scrinia:Embeddings:GoogleDimensions` | `0` | Nonnegative output dimensions. Use 0 for the model default (3072). |
 
 ```bash
 scri config Scrinia:Embeddings:Provider google

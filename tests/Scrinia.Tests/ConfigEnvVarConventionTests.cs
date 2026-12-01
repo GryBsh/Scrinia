@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Scrinia.Commands;
+using WorkspaceConfig = Scrinia.Core.Configuration.WorkspaceConfig;
 
 namespace Scrinia.Tests;
 
@@ -21,6 +22,8 @@ public sealed class ConfigEnvVarConventionTests : IDisposable
     private const string DoubleForm = "SCRINIA__EMBEDDINGS__PROVIDER";
 
     private readonly string _root;
+    private readonly string? _previousSingle = Environment.GetEnvironmentVariable(SingleForm);
+    private readonly string? _previousDouble = Environment.GetEnvironmentVariable(DoubleForm);
 
     /// <summary>An isolated empty workspace root. Without it, the pre-fix run of
     /// DoubleUnderscoreForm_Resolves falls past both env lookups to
@@ -32,12 +35,14 @@ public sealed class ConfigEnvVarConventionTests : IDisposable
         _root = Path.Combine(Path.GetTempPath(), $"scrinia_envvar_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_root);
         WorkspaceSetup.OverrideRoot(_root);
+        Environment.SetEnvironmentVariable(SingleForm, null);
+        Environment.SetEnvironmentVariable(DoubleForm, null);
     }
 
     public void Dispose()
     {
-        Environment.SetEnvironmentVariable(SingleForm, null);
-        Environment.SetEnvironmentVariable(DoubleForm, null);
+        Environment.SetEnvironmentVariable(SingleForm, _previousSingle);
+        Environment.SetEnvironmentVariable(DoubleForm, _previousDouble);
         WorkspaceSetup.OverrideRoot(null);
         try { Directory.Delete(_root, recursive: true); } catch { }
     }
@@ -63,13 +68,43 @@ public sealed class ConfigEnvVarConventionTests : IDisposable
     }
 
     [Fact]
-    public void SingleUnderscore_WinsWhenBothAreSet()
+    public void SingleUnderscore_WinsOverDoubleUnderscoreAndWorkspace()
     {
+        WorkspaceConfig.SetValue(_root, Key, "from-workspace");
         Environment.SetEnvironmentVariable(SingleForm, "from-single");
         Environment.SetEnvironmentVariable(DoubleForm, "from-double");
         Resolve(Key).Should().Be("from-single",
             because: "single-underscore is the historically documented form and keeps priority, so " +
                      "adding the double form cannot change an existing installation's behaviour");
+    }
+
+    [Fact]
+    public void DoubleUnderscore_WinsOverWorkspace()
+    {
+        WorkspaceConfig.SetValue(_root, Key, "from-workspace");
+        Environment.SetEnvironmentVariable(DoubleForm, "from-double");
+
+        Resolve(Key).Should().Be("from-double");
+    }
+
+    [Fact]
+    public void MissingConfiguration_UsesTheDefault()
+    {
+        WorkspaceSetup.GetConfigValue(Key, "fallback").Should().Be("fallback");
+    }
+
+    [Fact]
+    public void EmptyValues_DoNotFallThrough()
+    {
+        WorkspaceConfig.SetValue(_root, Key, "");
+        WorkspaceSetup.GetConfigValue(Key, "fallback").Should().BeEmpty();
+
+        WorkspaceConfig.SetValue(_root, Key, "from-workspace");
+        Environment.SetEnvironmentVariable(DoubleForm, "from-double");
+        Environment.SetEnvironmentVariable(SingleForm, "");
+
+        if (Environment.GetEnvironmentVariable(SingleForm) is not null)
+            Resolve(Key).Should().BeEmpty();
     }
 
     // ── GetPluginName delegates rather than repeating the lookup ─────────────
@@ -113,19 +148,7 @@ public sealed class ConfigEnvVarConventionTests : IDisposable
     }
 }
 
-/// <summary>An xUnit collection only serialises test CLASSES that are members of the SAME
-/// collection — this one has exactly one member (<see cref="ConfigEnvVarConventionTests"/>
-/// itself), so <c>DisableParallelization</c> here only stops that class's own tests from
-/// interleaving with each other. It does NOT stop a class in a different collection (e.g.
-/// <c>GlobalWorkspaceConfigCollection</c>, which runs in parallel with this one) from running
-/// concurrently alongside it.
-///
-/// <para>That gap is real for half of what this class touches: the single/double-underscore env
-/// vars it sets (<c>SCRINIA_EMBEDDINGS_PROVIDER</c>, <c>SCRINIA__EMBEDDINGS__PROVIDER</c>,
-/// <c>PLUGINS_EMBEDDINGS</c>, <c>PLUGINS__EMBEDDINGS</c>) are process-wide — a concurrent test
-/// elsewhere that reads Scrinia config could observe them mid-run. The other half genuinely is
-/// safe: <c>WorkspaceSetup.OverrideRoot</c> is <c>AsyncLocal</c>, so a concurrent collection's
-/// override cannot leak into this one's, or vice versa.</para></summary>
+/// <summary>Isolates tests that change process-wide configuration inputs.</summary>
 [CollectionDefinition(Name, DisableParallelization = true)]
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "xUnit collection definition; the Collection suffix identifies the shared fixture contract.")]
 public sealed class EnvVarConventionCollection

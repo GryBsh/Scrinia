@@ -65,56 +65,20 @@ public sealed class EmbeddingsPlugin : ScriniaPluginBase,
         }
     }
 
-    /// <summary>
-    /// Binds <c>Scrinia:Embeddings</c> into this plugin's options and applies the guardrails.
-    ///
-    /// <para>This method binds configuration without requiring a host-specific service container.
-    /// A plugin reaches Scrinia by implementing its contracts, not by being handed over through a
-    /// service collection.</para>
-    ///
-    /// <para>Optional: a plugin constructed without it runs on <see cref="EmbeddingOptions"/>
-    /// defaults.</para>
-    /// </summary>
+    /// <summary>Reads embedding settings from the root configuration.</summary>
     public void Configure(IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
-        var section = configuration.GetSection("Scrinia:Embeddings");
 
-        try
-        {
-            _options = section.Get<EmbeddingOptions>() ?? new EmbeddingOptions();
-        }
-        catch (InvalidOperationException)
-        {
-            // The binder throws InvalidOperationException (verified: Get<T>() on a section with
-            // e.g. SemanticWeight: "not-a-number" throws "Failed to convert configuration value
-            // ... to type 'System.Double'") for a single malformed value in the section. The old
-            // code's manual double.TryParse silently kept the default in this situation instead
-            // of failing application startup; this preserves that resilience. Trade-off: because
-            // Get<T>() validates the WHOLE section atomically, one bad property discards every
-            // other property that would have bound fine too (e.g. a valid ChunkSize alongside a
-            // malformed SemanticWeight) — falling back to full defaults rather than a
-            // property-by-property merge. Acceptable: malformed embeddings config is rare and
-            // "revert to defaults" is a safe, previously-established failure mode here.
-            _options = new EmbeddingOptions();
-        }
-
-        // Guardrail mirroring WorkspaceSetup's: a cap at or above the chunk-index stride makes
-        // MemoryVectorIndexer's constructor throw, and here that throw would escape from inside
-        // EnsureInitialized AFTER VulkanEmbeddingProvider.Create succeeded but BEFORE _vectorStore
-        // is assigned — so the init sentinel never latches and every retry leaks another GPU
-        // context. Clamp and warn instead.
-        int requestedCap = _options.MaxChunksPerMemory;
-        if (_options.ClampChunkCapBelowStride())
-        {
-            // _logger is not wired until EnsureInitialized builds one; stderr is the only channel
-            // that exists this early, and it is where the CLI reports the identical clamp.
-            Console.Error.WriteLine(
-                $"[scrinia:warn] MaxChunksPerMemory ({requestedCap}) must be below " +
-                $"{MemoryVectorIndexer.ChunkIndexStride}; clamping to {_options.MaxChunksPerMemory}.");
-        }
-
+        var result = EmbeddingOptionsReader.Read(key => configuration[key]);
+        _options = result.Options;
         _semanticWeight = _options.SemanticWeight;
+
+        foreach (var diagnostic in result.Diagnostics)
+        {
+            Console.Error.WriteLine(
+                $"[scrinia:warn] {diagnostic.Key}: {diagnostic.Code} (expected {diagnostic.ExpectedType}).");
+        }
     }
 
     /// <summary>

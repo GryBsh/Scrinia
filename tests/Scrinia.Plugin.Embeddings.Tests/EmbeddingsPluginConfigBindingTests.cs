@@ -5,18 +5,7 @@ using Xunit;
 
 namespace Scrinia.Plugin.Embeddings.Tests;
 
-/// <summary>
-/// <c>EmbeddingsPlugin.Configure</c> used to read only <c>SemanticWeight</c> out of
-/// <c>Scrinia:Embeddings</c>, so a configured <c>ChunkSize</c> / <c>ChunkOverlap</c> never
-/// reached the <see cref="ChunkedSignature"/> the vector store is signed with, nor the
-/// <see cref="MemoryVectorIndexer"/> the write path uses. Binding the whole section is the fix;
-/// these tests fail against the un-bound version.
-/// <para>The method was <c>ConfigureServices(IServiceCollection, IConfiguration)</c>, an
-/// <c>IScriniaPlugin</c> member the deleted HTTP host called before building its container. It
-/// also registered the plugin into DI under four service types; those registrations went with the
-/// container. What these tests cover — the binding and the guardrail clamp — is the half that was
-/// always real work, and it is unchanged apart from the name and the dropped parameter.</para>
-/// </summary>
+/// <summary>Verifies the plugin library's option parsing and chunking guardrails.</summary>
 public class EmbeddingsPluginConfigBindingTests
 {
     private static IConfiguration Config(params (string Key, string Value)[] pairs) =>
@@ -90,14 +79,38 @@ public class EmbeddingsPluginConfigBindingTests
     }
 
     [Fact]
-    public void AMalformedValue_FallsBackToDefaults_RatherThanCrashingStartup()
+    public void MalformedWeight_DoesNotDiscardChunkSettings()
     {
         using var plugin = new EmbeddingsPlugin();
 
-        var act = () => plugin.Configure(Config(
-            ("Scrinia:Embeddings:SemanticWeight", "not-a-number")));
+        plugin.Configure(Config(
+            ("Scrinia:Embeddings:SemanticWeight", "not-a-number"),
+            ("Scrinia:Embeddings:ChunkSize", "400"),
+            ("Scrinia:Embeddings:ChunkOverlap", "40")));
 
-        act.Should().NotThrow();
-        plugin.BoundOptionsForTests.ChunkSize.Should().Be(new EmbeddingOptions().ChunkSize);
+        var options = plugin.BoundOptionsForTests;
+        options.SemanticWeight.Should().Be(50);
+        options.ChunkSize.Should().Be(400);
+        options.ChunkOverlap.Should().Be(40);
+    }
+
+    [Theory]
+    [InlineData("0", 500)]
+    [InlineData("5000", 999)]
+    public void InvalidOverlapAndChunkCap_NormalizeLikeTheExecutable(string chunkCap, int expectedCap)
+    {
+        using var plugin = new EmbeddingsPlugin();
+        var config = Config(
+            ("Scrinia:Embeddings:ChunkSize", "100"),
+            ("Scrinia:Embeddings:ChunkOverlap", "100"),
+            ("Scrinia:Embeddings:MaxChunksPerMemory", chunkCap));
+
+        plugin.Configure(config);
+        var executableOptions = PluginConfigProtocol.BuildOptions(key => config[key]);
+        var options = plugin.BoundOptionsForTests;
+
+        options.ChunkSize.Should().Be(1200).And.Be(executableOptions.ChunkSize);
+        options.ChunkOverlap.Should().Be(200).And.Be(executableOptions.ChunkOverlap);
+        options.MaxChunksPerMemory.Should().Be(expectedCap).And.Be(executableOptions.MaxChunksPerMemory);
     }
 }

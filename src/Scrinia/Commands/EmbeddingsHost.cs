@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Scrinia.Core;
@@ -545,58 +544,16 @@ internal static class EmbeddingsHost
         }
     }
 
-    /// <summary>Builds EmbeddingOptions from config values.</summary>
-    private static EmbeddingOptions BuildEmbeddingOptions()
+    /// <summary>Reads the effective workspace embedding settings.</summary>
+    internal static EmbeddingOptions BuildEmbeddingOptions()
     {
-        var options = new EmbeddingOptions();
+        var result = EmbeddingOptionsReader.Read(WorkspaceSetup.GetConfigValue);
+        foreach (var diagnostic in result.Diagnostics)
+        {
+            Console.Error.WriteLine(
+                $"[scrinia:warn] {diagnostic.Key}: {diagnostic.Code} (expected {diagnostic.ExpectedType}).");
+        }
 
-        string? provider = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:Provider");
-        if (provider is not null) options.Provider = provider;
-
-        string? weight = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:SemanticWeight");
-        if (weight is not null && double.TryParse(weight, NumberStyles.Float, CultureInfo.InvariantCulture, out double w))
-            options.SemanticWeight = w;
-
-        string? ollamaUrl = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:OllamaBaseUrl");
-        if (ollamaUrl is not null) options.OllamaBaseUrl = ollamaUrl;
-
-        string? ollamaModel = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:OllamaModel");
-        if (ollamaModel is not null) options.OllamaModel = ollamaModel;
-
-        string? openAiKey = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:OpenAiApiKey");
-        if (openAiKey is not null) options.OpenAiApiKey = openAiKey;
-
-        string? openAiModel = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:OpenAiModel");
-        if (openAiModel is not null) options.OpenAiModel = openAiModel;
-
-        string? openAiUrl = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:OpenAiBaseUrl");
-        if (openAiUrl is not null) options.OpenAiBaseUrl = openAiUrl;
-
-        string? voyageKey = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:VoyageAiApiKey");
-        if (voyageKey is not null) options.VoyageAiApiKey = voyageKey;
-
-        string? voyageModel = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:VoyageAiModel");
-        if (voyageModel is not null) options.VoyageAiModel = voyageModel;
-
-        string? voyageUrl = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:VoyageAiBaseUrl");
-        if (voyageUrl is not null) options.VoyageAiBaseUrl = voyageUrl;
-
-        string? chunkSize = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:ChunkSize");
-        if (chunkSize is not null && int.TryParse(chunkSize, out int cs) && cs > 0) options.ChunkSize = cs;
-
-        string? chunkOverlap = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:ChunkOverlap");
-        if (chunkOverlap is not null && int.TryParse(chunkOverlap, out int co) && co >= 0) options.ChunkOverlap = co;
-
-        string? maxChunks = WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:MaxChunksPerMemory");
-        if (maxChunks is not null && int.TryParse(maxChunks, out int mc) && mc > 0) options.MaxChunksPerMemory = mc;
-
-        // NormalizeGuardrails is the one shared rule for every out-of-range EmbeddingOptions
-        // value (ChunkOverlap >= ChunkSize, a non-positive MaxChunksPerMemory, a cap at or above
-        // the chunk-index stride) — this host reports each correction to stderr. See
-        // EmbeddingOptions.NormalizeGuardrails for why each one matters.
-        foreach (string message in options.NormalizeGuardrails())
-            Console.Error.WriteLine($"[scrinia:warn] {message}");
-
-        return options;
+        return result.Options;
     }
 }

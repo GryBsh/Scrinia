@@ -46,10 +46,7 @@ ILogger logger = NullLogger.Instance;
 string embeddingsDir = Path.Combine(dataDir, "embeddings");
 Directory.CreateDirectory(embeddingsDir);
 
-// Every forwarded key is parsed by PluginConfigProtocol.BuildOptions — the plugin-side half of
-// the same contract the host used to build these arguments — so the two ends cannot drift. It
-// also applies the ChunkOverlap and MaxChunksPerMemory guardrails, either of which would
-// otherwise be a startup crash in this child process.
+// Keep the transport allowlist in effect when reading the child process configuration.
 var options = PluginConfigProtocol.BuildOptions(
     key => configValues.GetValueOrDefault(key),
     warning => Console.Error.WriteLine($"[scrinia:warn] {warning}"));

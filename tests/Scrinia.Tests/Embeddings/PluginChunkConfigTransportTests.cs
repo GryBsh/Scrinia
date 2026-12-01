@@ -83,6 +83,28 @@ public sealed class PluginChunkConfigTransportTests
     }
 
     [Fact]
+    public void MalformedWeight_DoesNotDiscardChunkSettings()
+    {
+        var warnings = new List<string>();
+        var args = McpPluginHost.BuildArguments("/data", "/models", key => key switch
+        {
+            "Scrinia:Embeddings:ChunkSize" => "400",
+            "Scrinia:Embeddings:ChunkOverlap" => "40",
+            "Scrinia:Embeddings:SemanticWeight" => "malformed-weight-canary",
+            _ => null,
+        });
+        var received = ParseArgs(args);
+
+        var options = PluginConfigProtocol.BuildOptions(received.GetValueOrDefault, warnings.Add);
+
+        options.SemanticWeight.Should().Be(50);
+        options.ChunkSize.Should().Be(400);
+        options.ChunkOverlap.Should().Be(40);
+        warnings.Should().ContainSingle().Which.Should()
+            .Contain("Scrinia:Embeddings:SemanticWeight").And.Contain("InvalidFormat").And.Contain("Number");
+    }
+
+    [Fact]
     public void AnOverlapAtOrAboveTheWindowSize_ClampsRatherThanCrashingThePlugin()
     {
         var warnings = new List<string>();
@@ -95,8 +117,9 @@ public sealed class PluginChunkConfigTransportTests
             },
             warnings.Add);
 
-        options.ChunkOverlap.Should().BeLessThan(options.ChunkSize);
-        warnings.Should().ContainSingle().Which.Should().Contain("ChunkOverlap");
+        options.ChunkSize.Should().Be(1200);
+        options.ChunkOverlap.Should().Be(200);
+        warnings.Should().Contain(warning => warning.Contains("ChunkOverlap") && warning.Contains("Normalized"));
     }
 
     [Fact]
