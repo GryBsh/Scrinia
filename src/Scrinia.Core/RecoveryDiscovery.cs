@@ -602,8 +602,7 @@ internal sealed class TransactionMaintenanceAdapter : ITransactionMaintenanceAda
 
         var participants = (record.TransactionalParticipants ?? []).Select(new ParticipantMaintenanceAdapter().Project).ToArray();
         var rejected = (record.RejectedTransactionalParticipants ?? []).Select(new ParticipantMaintenanceAdapter().ProjectRejected).ToArray();
-        bool proofsComplete = record.CompletedParticipants is { Count: > 0 } completions &&
-            record.Participants.All(participant => completions.Any(completion => completion.Subject == participant.Subject && completion.OperationId == participant.OperationId && completion.Kind == participant.Kind));
+        bool proofsComplete = MultiMemoryTransactionRecordCodec.HasCompleteProof(record);
         bool terminal = record.State == MultiMemoryTransactionState.Committed && proofsComplete &&
             participants.All(participant => participant.IsTerminalAndVerified) && rejected.Length == 0;
         return new TransactionMaintenanceProjection(record.Scope, record.TransactionId, record.State,

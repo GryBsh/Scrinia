@@ -353,17 +353,14 @@ internal static class MultiMemoryTransactionRecordCodec
 
         if (record.CompletedParticipants is not null)
         {
-            var completed = new HashSet<(string Subject, string OperationId)>();
+            if (!HasCompleteProof(record))
+                throw new MultiMemoryTransactionRecordException("Coordinator completion proof is inconsistent.", MultiMemoryFailure.Inconsistent);
             foreach (MultiMemoryParticipantCompletion completion in record.CompletedParticipants)
             {
                 RequireBounded(completion.Subject, nameof(completion.Subject));
                 RequireBounded(completion.OperationId, nameof(completion.OperationId));
                 RequireBounded(completion.Kind, nameof(completion.Kind));
                 RequireBounded(completion.EvidencePath, nameof(completion.EvidencePath));
-                if (!IsSafeSubject(completion.EvidencePath) || !completed.Add((completion.Subject, completion.OperationId)) ||
-                    !record.Participants.Any(participant => participant.Subject == completion.Subject &&
-                        participant.OperationId == completion.OperationId && participant.Kind == completion.Kind))
-                    throw new MultiMemoryTransactionRecordException("Coordinator completion proof is inconsistent.", MultiMemoryFailure.Inconsistent);
             }
         }
 
@@ -393,6 +390,32 @@ internal static class MultiMemoryTransactionRecordCodec
         if (recordPath is not null && expectedStoreDirectory is not null &&
             !PathContainment.IsWithin(expectedStoreDirectory, recordPath))
             throw new MultiMemoryTransactionRecordException("Coordinator record path is outside its scope.", MultiMemoryFailure.Unsafe);
+    }
+
+    internal static bool HasCompleteProof(MultiMemoryTransactionRecord record)
+    {
+        if (record.State != MultiMemoryTransactionState.Committed || record.CompletedParticipants is not { } completions ||
+            completions.Count != record.Participants.Count + (record.TransactionalParticipants?.Count ?? 0)) return false;
+        var expected = new Dictionary<(string Subject, string Operation), (string Kind, string? Evidence)>();
+        foreach (var ordinary in record.Participants)
+            if (!expected.TryAdd((ordinary.Subject, ordinary.OperationId), (ordinary.Kind, null))) return false;
+        foreach (var participant in record.TransactionalParticipants ?? [])
+        {
+            if (participant.TransactionId != record.TransactionId || participant.Scope != record.Scope ||
+                MemoryNaming.ResolveAddress(Models.MemoryAddress.Parse(participant.Address)).Scope != record.Scope ||
+                participant.LifecycleState != TransactionalParticipantLifecycleState.Committed ||
+                participant.PreparedHandleReference is null || participant.QuarantineState != TransactionalQuarantineState.None ||
+                participant.Ambiguous || participant.StateMayHaveChanged || participant.EvidenceReference is null ||
+                !TransactionalParticipantValidation.SafeReference(participant.EvidenceKind!) ||
+                !TransactionalParticipantValidation.SafeReference(participant.EvidenceVersion!) ||
+                !expected.TryAdd((participant.Address, participant.OperationId), (participant.Kind, participant.EvidenceReference)))
+                return false;
+        }
+        if ((record.RejectedTransactionalParticipants ?? []).Any(r => expected.ContainsKey((r.Address, r.OperationId)))) return false;
+        foreach (var item in completions)
+            if (!IsSafeSubject(item.EvidencePath) || !expected.Remove((item.Subject, item.OperationId), out var entry) ||
+                entry.Kind != item.Kind || entry.Evidence is not null && item.EvidencePath != entry.Evidence) return false;
+        return expected.Count == 0;
     }
 
     private static bool SameParticipants(IReadOnlyList<MultiMemoryParticipantManifest> left, IReadOnlyList<MultiMemoryParticipantManifest> right) =>

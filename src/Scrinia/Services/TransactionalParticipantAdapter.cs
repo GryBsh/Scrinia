@@ -35,7 +35,7 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
     private TransactionalParticipantFailure? _lastFailure;
     private TransactionalRecoveryEvidence? _lastEvidence;
     private bool _lastAmbiguous;
-    private string _evidencePath = string.Empty;
+    private readonly TransactionalRecoveryEvidence? _durableEvidence;
     private TransactionalParticipantLifecycleState _lifecycleState = TransactionalParticipantLifecycleState.Prepared;
     private bool _stateMayHaveChanged;
     private bool _ambiguous;
@@ -76,16 +76,18 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
         _retryAttempt = state.RetryAttempt; _retryElapsedMilliseconds = state.RetryElapsedMilliseconds;
         _quarantineReason = state.QuarantineReason; _lastFailure = state.LastFailureCode is { } code
             ? new((Scrinia.Plugin.Abstractions.TransactionalFailureCode)(int)code, "recovered failure", state.StateMayHaveChanged) : null;
-        _lastEvidence = state.EvidenceReference is { } evidenceReference
+        _durableEvidence = state.EvidenceReference is { } evidenceReference
             ? new(evidenceReference, state.EvidenceKind!, state.EvidenceVersion!) : null;
-        _evidencePath = state.EvidenceReference ?? string.Empty;
+        _lastEvidence = _durableEvidence;
     }
 
     public string Kind => _kind;
     public string Scope => _scope;
     public string Subject => _address.ToString();
     public string OperationId => _operationId;
-    public string EvidencePath => _evidencePath;
+    public string EvidencePath => (_durableEvidence ?? _lastEvidence)?.EvidenceReference ?? string.Empty;
+    // The v1 callback confirms a rolled-back state, but cannot attest whether it changed.
+    public bool? ObservableStateChanged => null;
     public TransactionalParticipantRecoveryState? RecoveryState => CreateRecoveryState();
 
     public async Task PrepareAsync(CancellationToken cancellationToken)
@@ -212,7 +214,6 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
     {
         _lastFailure = failure;
         _lastEvidence = evidence;
-        _evidencePath = evidence?.EvidenceReference ?? string.Empty;
         bool stateMayHaveChanged = failure?.StateMayHaveChanged == true;
         SetFailureLifecycle(stateMayHaveChanged, stateMayHaveChanged && evidence is not null);
     }
@@ -224,7 +225,6 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
             _lastFailure = typed.Failure;
             _lastEvidence = typed.Evidence;
             _lastAmbiguous = typed.Ambiguous;
-            _evidencePath = typed.Evidence?.EvidenceReference ?? string.Empty;
             _stateMayHaveChanged = typed.Failure.StateMayHaveChanged;
             _ambiguous = typed.Ambiguous;
             if (_ambiguous)
@@ -242,7 +242,6 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
             Scrinia.Plugin.Abstractions.TransactionalFailureCode.Permanent,
             MultiMemoryStableDetail.Fallback, stateMayHaveChanged);
         _lastEvidence = null;
-        _evidencePath = string.Empty;
         SetFailureLifecycle(stateMayHaveChanged, stateMayHaveChanged);
     }
 
@@ -251,7 +250,6 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
         _lastFailure = null;
         _lastEvidence = null;
         _lastAmbiguous = false;
-        _evidencePath = string.Empty;
         _stateMayHaveChanged = false;
         _ambiguous = false;
         _lifecycleState = TransactionalParticipantLifecycleState.Prepared;
@@ -280,12 +278,12 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
         if (_preparedHandle is null && _lifecycleState is TransactionalParticipantLifecycleState.Prepared or TransactionalParticipantLifecycleState.Committed)
             return null;
         Scrinia.Core.TransactionalFailureCode? failureCode = _lastFailure is null ? null : (Scrinia.Core.TransactionalFailureCode)(int)_lastFailure.Code;
-        string? evidenceReference = _lastEvidence?.EvidenceReference ?? (_evidencePath.Length == 0 ? null : _evidencePath);
+        var evidence = _durableEvidence ?? _lastEvidence;
         return new TransactionalParticipantRecoveryState(_transactionId, _operationId, _scope, _address.ToString(),
             _participantIdentity, _contractVersion, _orderingKey, _kind, _capabilities, _payload, _metadata,
             _lifecycleState, _preparedHandle?.Reference, _preparedHandle?.Version, _retryAttempt, _retryElapsedMilliseconds,
-            _stateMayHaveChanged, _ambiguous, failureCode, evidenceReference,
-            _lastEvidence?.EvidenceKind, _lastEvidence?.EvidenceVersion, _quarantineState, _quarantineReason);
+            _stateMayHaveChanged, _ambiguous, failureCode, evidence?.EvidenceReference,
+            evidence?.EvidenceKind, evidence?.EvidenceVersion, _quarantineState, _quarantineReason);
     }
 
     private void CaptureRetryMetadata<T>(RetryResult<T> result) where T : class

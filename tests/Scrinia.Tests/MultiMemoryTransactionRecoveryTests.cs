@@ -3,6 +3,8 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Scrinia.Core;
 using Scrinia.Core.Models;
+using Scrinia.Plugin.Abstractions;
+using Scrinia.Services;
 
 namespace Scrinia.Tests;
 
@@ -37,6 +39,217 @@ public sealed class MultiMemoryTransactionRecoveryTests
         refusal.DiscoveryBlock!.Reason.Should().Be(RecoveryBlockReason.Ambiguous);
         refusal.DiscoveryBlock.OperationId.Should().Be("tx-fixture-v1");
         (await File.ReadAllBytesAsync(journalPath)).Should().Equal(fixture);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MixedStockReplayPreservesIdentityAndReturnsTypedResult(bool committed)
+    {
+        using var store = CreateStore();
+        string directory = Directory.CreateDirectory(store.GetStoreDirForScope("local:notes")).FullName;
+        string path = MultiMemoryTransactionRecordCodec.GetPath(directory);
+        string fixture = File.ReadAllText(ParticipantJournalFixturePath());
+        if (committed) fixture = fixture.Replace("\"prepared\"", "\"committed\"", StringComparison.Ordinal);
+        File.WriteAllText(path, fixture);
+        var participant = new StoredParticipant { Committed = committed };
+        var coordinator = new MultiMemoryTransactionCoordinator(store,
+            (_, _, _) => Task.FromResult<IMultiMemoryParticipantAdapter>(new RecoveryTestAdapter("a", "op-a")),
+            new TransactionalParticipantAdapterFactory([participant]));
+        var result = await coordinator.RecoverAsync("local:notes");
+        result.Outcome.Should().Be(committed ? MultiMemoryOutcome.Committed : MultiMemoryOutcome.RecoveryRequired);
+        result.Participants.Should().ContainSingle().Which.Subject.Should().Be("a");
+        result.TransactionalParticipants.Should().ContainSingle().Which.EvidencePath.Should().Be("evidence/prepared");
+        result.NonAdmittedParticipants.Should().ContainSingle().Which.ParticipantIdentity.Should().Be("rejected-plugin");
+        participant.Addresses.Should().OnlyContain(address => address == "/notes/prepared");
+        participant.Addresses.Should().NotBeEmpty();
+        participant.RolledBack.Should().Be(!committed);
+        participant.Committed.Should().Be(committed);
+        File.Exists(path).Should().Be(!committed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparedRollbackUsesAnObservedStateTransition(bool fail)
+    {
+        using var store = CreateStore();
+        string dir = Directory.CreateDirectory(store.GetStoreDirForScope("local:notes")).FullName;
+        string journal = MultiMemoryTransactionRecordCodec.GetPath(dir);
+        File.Copy(ParticipantJournalFixturePath(), journal);
+        string ordinary = Path.Combine(dir, "a.nmp2");
+        byte[] body = System.Text.Encoding.UTF8.GetBytes(Core.Encoding.Nmp2ChunkedEncoder.Encode("original"));
+        File.WriteAllBytes(ordinary, body);
+        var plugin = new StoredParticipant { FailRollback = fail };
+        var coordinator = new MultiMemoryTransactionCoordinator(store,
+            (_, _, _) => Task.FromResult<IMultiMemoryParticipantAdapter>(new RecoveryTestAdapter("a", "op-a")),
+            new ObservingFactory(plugin));
+        var result = await coordinator.RecoverAsync("local:notes");
+        result.Outcome.Should().Be(fail ? MultiMemoryOutcome.RecoveryRequired : MultiMemoryOutcome.RolledBack);
+        result.Participants.Should().ContainSingle().Which.Subject.Should().Be("a");
+        var outcome = result.TransactionalParticipants.Should().ContainSingle().Which;
+        outcome.ParticipantIdentity.Should().Be("prepared-plugin");
+        outcome.RolledBack.Should().Be(!fail);
+        outcome.EvidencePath.Should().Be("evidence/prepared");
+        plugin.Addresses.Should().Equal("/notes/prepared");
+        plugin.RolledBack.Should().Be(!fail);
+        File.Exists(journal).Should().Be(fail);
+        File.ReadAllBytes(ordinary).Should().Equal(body);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingAndMalformedParticipantEvidenceProtectJournal(bool malformed)
+    {
+        using var store = CreateStore();
+        string dir = Directory.CreateDirectory(store.GetStoreDirForScope("local:notes")).FullName;
+        string path = MultiMemoryTransactionRecordCodec.GetPath(dir);
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(ParticipantJournalFixturePath()))!;
+        var state = json["transactionalParticipants"]![0]!;
+        state["evidenceReference"] = malformed ? "../outside" : null;
+        if (!malformed) { state["evidenceKind"] = null; state["evidenceVersion"] = null; }
+        File.WriteAllText(path, json.ToJsonString());
+        var plugin = new StoredParticipant();
+        var result = await new MultiMemoryTransactionCoordinator(store,
+            (_, _, _) => Task.FromResult<IMultiMemoryParticipantAdapter>(new RecoveryTestAdapter("a", "op-a")),
+            new TransactionalParticipantAdapterFactory([plugin])).RecoverAsync("local:notes");
+        result.Outcome.Should().Be(MultiMemoryOutcome.RecoveryRequired);
+        plugin.Addresses.Should().BeEmpty();
+        File.Exists(path).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MixedCommittedReplayRetriesPublicationOrCleanup(bool cleanup)
+    {
+        using var store = CreateStore();
+        string dir = Directory.CreateDirectory(store.GetStoreDirForScope("local:notes")).FullName;
+        string path = MultiMemoryTransactionRecordCodec.GetPath(dir);
+        File.WriteAllText(path, File.ReadAllText(ParticipantJournalFixturePath()).Replace("\"prepared\"", "\"committed\"", StringComparison.Ordinal));
+        var plugin = new StoredParticipant { Committed = true };
+        var coordinator = new MultiMemoryTransactionCoordinator(store,
+            (_, _, _) => Task.FromResult<IMultiMemoryParticipantAdapter>(new RecoveryTestAdapter("a", "op-a")),
+            new TransactionalParticipantAdapterFactory([plugin]));
+        var stop = cleanup ? MultiMemoryTransactionTransition.RecordDeleted : MultiMemoryTransactionTransition.CompletionProofPublished;
+        var previous = MultiMemoryTransactionCoordinator.FailureInjector.Value;
+        MultiMemoryTransactionCoordinator.FailureInjector.Value = (transition, _) => transition == stop ? new IOException("pause") : null;
+        try
+        {
+            var result = await coordinator.RecoverAsync("local:notes");
+            result.Outcome.Should().Be(cleanup ? MultiMemoryOutcome.CommittedCleanupPending : MultiMemoryOutcome.RecoveryRequired);
+            var retained = MultiMemoryTransactionRecordCodec.Read(dir, "local:notes");
+            retained.State.Should().Be(MultiMemoryTransactionState.Committed);
+            if (cleanup) retained.CompletedParticipants!.Select(tuple => tuple.Subject).Should().Equal("a", "/notes/prepared");
+            else retained.CompletedParticipants.Should().BeNull();
+        }
+        finally { MultiMemoryTransactionCoordinator.FailureInjector.Value = previous; }
+        var finished = await coordinator.RecoverAsync("local:notes");
+        finished.Outcome.Should().Be(MultiMemoryOutcome.Committed);
+        plugin.Committed.Should().BeTrue();
+        plugin.RolledBack.Should().BeFalse();
+        plugin.Addresses.Should().OnlyContain(address => address == "/notes/prepared");
+        File.Exists(path).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("forged-subject")]
+    [InlineData("forged-kind")]
+    [InlineData("forged-evidence")]
+    [InlineData("rejected")]
+    [InlineData("wrong-scope")]
+    [InlineData("prepared")]
+    public void CompletionProofRequiresEveryExactAdmittedIdentity(string scenario)
+    {
+        using var store = CreateStore();
+        string dir = Directory.CreateDirectory(store.GetStoreDirForScope("local:notes")).FullName;
+        string path = MultiMemoryTransactionRecordCodec.GetPath(dir);
+        string fixture = File.ReadAllText(ParticipantJournalFixturePath()).Replace("\"prepared\"", "\"committed\"", StringComparison.Ordinal);
+        if (scenario == "wrong-scope") fixture = fixture.Replace("/notes/prepared", "/other/prepared", StringComparison.Ordinal);
+        if (scenario == "prepared") fixture = fixture.Replace("\"lifecycleState\":\"committed\"", "\"lifecycleState\":\"prepared\"", StringComparison.Ordinal);
+        File.WriteAllText(path, fixture);
+        var record = MultiMemoryTransactionRecordCodec.Read(dir, "local:notes");
+        var proofs = new List<MultiMemoryParticipantCompletion> { new("a", "op-a", "memory", "notes/evidence") };
+        var transactional = new MultiMemoryParticipantCompletion(
+            scenario switch { "forged-subject" => "/notes/other", "rejected" => "/notes/rejected", "wrong-scope" => "/other/prepared", _ => "/notes/prepared" },
+            scenario == "rejected" ? "op-rejected" : "op-prepared", scenario == "forged-kind" ? "other" : "memory",
+            scenario == "forged-evidence" ? "evidence/other" : "evidence/prepared");
+        if (scenario != "missing") proofs.Add(transactional);
+        if (scenario == "duplicate") proofs.Add(transactional);
+        var proof = MultiMemoryTransactionRecordCodec.WithCompletionProof(record, proofs, record.UpdatedAt);
+        if (scenario == "valid")
+        {
+            byte[] bytes = MultiMemoryTransactionRecordCodec.Serialize(proof);
+            MultiMemoryTransactionRecordCodec.ParseVerifiedRecord(bytes, "local:notes", path, dir).CompletedParticipants.Should().BeEquivalentTo(proofs);
+        }
+        else
+        {
+            var failure = Assert.Throws<MultiMemoryTransactionRecordException>(() => MultiMemoryTransactionRecordCodec.Serialize(proof));
+            failure.Failure.Should().Be(MultiMemoryFailure.Inconsistent);
+        }
+    }
+
+    private sealed class ObservingFactory(StoredParticipant plugin) : IMultiMemoryParticipantAdapterFactory
+    {
+        private readonly TransactionalParticipantAdapterFactory _stock = new([plugin]);
+        public Task<IMultiMemoryParticipantAdapter> CreateAsync(MultiMemoryParticipantRequest request, CancellationToken ct) =>
+            throw new InvalidOperationException("Recovery must rehydrate");
+        public async Task<IMultiMemoryParticipantAdapter> RehydrateAsync(TransactionalParticipantRehydrationRequest request, CancellationToken ct) =>
+            new ObservingAdapter(await _stock.RehydrateAsync(request, ct), plugin);
+    }
+
+    private sealed class ObservingAdapter(IMultiMemoryParticipantAdapter stock, StoredParticipant plugin) : IMultiMemoryParticipantAdapter
+    {
+        public string Subject => stock.Subject;
+        public string Scope => stock.Scope;
+        public string Kind => stock.Kind;
+        public string OperationId => stock.OperationId;
+        public string EvidencePath => stock.EvidencePath;
+        public TransactionalParticipantRecoveryState? RecoveryState => stock.RecoveryState;
+        public bool? ObservableStateChanged { get; private set; }
+        public async Task RollbackAsync(CancellationToken ct)
+        {
+            bool before = plugin.RolledBack;
+            try { await stock.RollbackAsync(ct); }
+            finally { ObservableStateChanged = before != plugin.RolledBack; }
+        }
+        public Task PrepareAsync(CancellationToken ct) => stock.PrepareAsync(ct);
+        public Task CommitAsync(CancellationToken ct) => stock.CommitAsync(ct);
+        public Task<MultiMemoryCommitStatus> GetCommitStatusAsync(CancellationToken ct) => stock.GetCommitStatusAsync(ct);
+        public Task VerifyCommittedAsync(CancellationToken ct) => stock.VerifyCommittedAsync(ct);
+        public Task CleanupAsync(CancellationToken ct) => stock.CleanupAsync(ct);
+    }
+
+    private sealed class StoredParticipant : ITransactionalMemoryParticipant
+    {
+        public string Name => "fixture";
+        public string Version => "1";
+        public TransactionalParticipantDescriptor Descriptor { get; } = new("prepared-plugin", 1, ["alpha"],
+            new Scrinia.Plugin.Abstractions.TransactionalRetryPolicy(), "prepared-key");
+        internal bool Committed { get; init; }
+        internal bool FailRollback { get; init; }
+        internal bool RolledBack { get; private set; }
+        internal List<string> Addresses { get; } = [];
+        public Task<TransactionalParticipantResult> RollbackAsync(TransactionalRollbackContext context, CancellationToken cancellationToken = default)
+        {
+            Addresses.Add(context.Address.Value);
+            if (FailRollback) throw new IOException("participant rollback failure");
+            RolledBack = true;
+            return Task.FromResult(new TransactionalParticipantResult(TransactionalParticipantState.RolledBack, null, null));
+        }
+        public Task<TransactionalCommitStatusResult> GetCommitStatusAsync(TransactionalCommitContext context, CancellationToken cancellationToken = default)
+        {
+            Addresses.Add(context.Address.Value);
+            return Task.FromResult(new TransactionalCommitStatusResult(Committed ? TransactionalCommitStatus.Committed : TransactionalCommitStatus.Prepared, null, null));
+        }
+        public Task<TransactionalPrepareResult> PrepareAsync(TransactionalPrepareContext context, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Unexpected prepare");
+        public Task<TransactionalParticipantResult> CommitAsync(TransactionalCommitContext context, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Unexpected commit");
     }
 
     [Fact]

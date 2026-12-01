@@ -333,6 +333,18 @@ public sealed class WholeMemoryStoreTransactionTests
     }
 
     [Fact]
+    public void PruneWholeArchives_PropagatesThrownFault()
+    {
+        using var workspace = new TestHelpers.StoreScope();
+        var store = (FileMemoryStore)TestHelpers.Store;
+        var sentinel = new InvalidOperationException("archive sentinel");
+        FileMemoryStore.WholeMemoryFaultInjector = (point, id) =>
+            point == WholeMemoryFaultPoint.ArchiveCleanup && id == "sentinel" ? throw sentinel : null;
+        try { Assert.Same(sentinel, Assert.Throws<InvalidOperationException>(() => store.PruneWholeArchives([], "sentinel"))); }
+        finally { FileMemoryStore.WholeMemoryFaultInjector = null; }
+    }
+
+    [Fact]
     public void PruneWholeArchives_UsesOnlyTheFrozenCandidateList()
     {
         using var workspace = new TestHelpers.StoreScope();

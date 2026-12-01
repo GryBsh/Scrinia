@@ -593,7 +593,7 @@ internal interface IMultiMemoryParticipantAdapter
     string OperationId { get; }
     string EvidencePath { get; }
     TransactionalParticipantRecoveryState? RecoveryState => null;
-    bool? ObservableStateChanged => true;
+    bool? ObservableStateChanged => RecoveryState is null ? true : null;
     Task PrepareAsync(CancellationToken cancellationToken);
     Task<MultiMemoryCommitStatus> GetCommitStatusAsync(CancellationToken cancellationToken);
     Task CommitAsync(CancellationToken cancellationToken);
