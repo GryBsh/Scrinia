@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Scrinia.Core;
@@ -110,11 +111,11 @@ public sealed class BundleV2Tests : IDisposable
     /// Imports a zip from raw bytes into the given store.
     /// </summary>
     private static (int TopicCount, int EntryCount, List<string> Names) ImportFromBytes(
-        byte[] zipBytes, IMemoryStore store, bool overwrite = true)
+        byte[] zipBytes, IMemoryStore store, bool overwrite = true, string[]? filterTopics = null)
     {
         using var ms = new MemoryStream(zipBytes);
         using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
-        return BundleFormatService.ImportTopicsFromZip(zip, store, filterTopics: null, overwrite);
+        return BundleFormatService.ImportTopicsFromZip(zip, store, filterTopics, overwrite);
     }
 
     // ── Tests ────────────────────────────────────────────────────────────────
@@ -400,6 +401,59 @@ public sealed class BundleV2Tests : IDisposable
         }
 
         AssertSentinelsSurvived(importRoot, sentinels);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void RetiredPersonaBundle_RoundTripsUnknownMetadataAndPreservesExistingHistory(bool filtered, bool overwrite)
+    {
+        SeedTopic("agent", "nmp-only", "archived NMP persona");
+        SeedTopic("notes", "unselected", "ordinary memory");
+        const string incomingBody = "# Archived persona\r\nExact bytes.\r\n";
+        const string incomingMeta = """{ "schemaVersion": 1, "future": { "members": [1, true] } }""";
+        LegacyPersonaFixture.SeedMarkdown(_workspaceRoot, "markdown-only", incomingBody, incomingMeta);
+        CreateDiskFile("agent", "body-only.md", "incoming standalone body");
+        string sourceDir = PathRouter.ToFileEntityDir("agent", _workspaceRoot);
+        string history = Directory.CreateDirectory(Path.Combine(sourceDir, "versions")).FullName;
+        File.WriteAllText(Path.Combine(history, "markdown-only_1.md"), "source history");
+        byte[] zipBytes = ExportToBytes(["agent", "notes"]);
+        using (var zip = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read))
+        {
+            zip.Entries.Select(e => e.FullName).Should().NotContain(name => name.Contains("/versions/"));
+            using var manifestStream = zip.GetEntry("manifest.json")!.Open();
+            using var manifest = JsonDocument.Parse(manifestStream);
+            manifest.RootElement.GetProperty("fileEntities").GetProperty("agent").EnumerateArray()
+                .Select(e => e.GetString()).Should().BeEquivalentTo("markdown-only.md", "markdown-only.meta.json", "body-only.md");
+        }
+        foreach (string file in new[] { "markdown-only.md", "markdown-only.meta.json", "body-only.md" })
+            ReadZipMemberBytes(zipBytes, "files/agent/" + file).Should().Equal(File.ReadAllBytes(Path.Combine(sourceDir, file)));
+        byte[] nmp = File.ReadAllBytes(_store.FindArtifactPath("nmp-only", "local:agent"));
+        ReadZipMemberBytes(zipBytes, "topics/agent/nmp-only.nmp2").Should().Equal(nmp);
+
+        string targetRoot = Path.Combine(_tempDir, "target");
+        using var target = new FileMemoryStore(targetRoot);
+        LegacyPersonaFixture.SeedMarkdown(targetRoot, "markdown-only", "target body", """{"target":true}""");
+        LegacyPersonaFixture.SeedMarkdown(targetRoot, "body-only", "old standalone body", "{}");
+        string targetDir = PathRouter.ToFileEntityDir("agent", targetRoot);
+        string targetHistory = Directory.CreateDirectory(Path.Combine(targetDir, "versions")).FullName;
+        File.WriteAllText(Path.Combine(targetHistory, "markdown-only_1.md"), "target history");
+        var imported = ImportFromBytes(zipBytes, target, overwrite, filtered ? ["agent"] : null);
+
+        imported.EntryCount.Should().Be(filtered ? 1 : 2);
+        File.ReadAllBytes(target.FindArtifactPath("nmp-only", "local:agent")).Should().Equal(nmp);
+        bool replaceFiles = overwrite && !filtered;
+        File.ReadAllBytes(Path.Combine(targetDir, "markdown-only.md"))
+            .Should().Equal(Encoding.UTF8.GetBytes(replaceFiles ? incomingBody : "target body"));
+        File.ReadAllBytes(Path.Combine(targetDir, "markdown-only.meta.json"))
+            .Should().Equal(Encoding.UTF8.GetBytes(replaceFiles ? incomingMeta : """{"target":true}"""));
+        File.ReadAllText(Path.Combine(targetDir, "body-only.md")).Should().Be(replaceFiles ? "incoming standalone body" : "old standalone body");
+        string optionalMeta = Path.Combine(targetDir, "body-only.meta.json");
+        File.Exists(optionalMeta).Should().Be(!replaceFiles);
+        if (!replaceFiles) File.ReadAllText(optionalMeta).Should().Be("{}");
+        Directory.GetFiles(targetHistory).Select(Path.GetFileName).Should().Equal("markdown-only_1.md");
+        File.ReadAllText(Path.Combine(targetHistory, "markdown-only_1.md")).Should().Be("target history");
     }
 
     [Fact]

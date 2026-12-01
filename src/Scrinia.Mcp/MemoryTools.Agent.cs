@@ -51,28 +51,45 @@ public sealed partial class ScriniaMcpTools
         var store = CurrentStore;
         using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: false, cancellationToken);
         string path = $"/agent/{subject}";
-        var matches = LegacyPersonaInventory.Enumerate(store, lease, cancellationToken)
+        LegacyPersonaMember[] FindMatches() => LegacyPersonaInventory.Enumerate(store, lease, cancellationToken)
             .Where(member => member.Address.Value.Equals(path, StringComparison.OrdinalIgnoreCase)).ToArray();
-        var bodies = matches.Where(member => File.Exists(member.BodyPath)).ToArray();
-        if (bodies.Length == 0)
-            return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);
-        var preferred = bodies.Any(member => member.IsMarkdown) ? bodies.Where(member => member.IsMarkdown).ToArray() : bodies;
-        if (preferred.Length > 1) preferred = preferred.Where(member => member.Address.Value == path).ToArray();
-        if (preferred.Length != 1) return PersonaConflict();
-        var selected = preferred[0];
 
-        string? content;
-        if (selected.IsMarkdown)
+        var matches = FindMatches();
+        if (matches.Any(member => member.IsMarkdown && File.Exists(member.BodyPath)))
         {
-            _ = ReadSidecarMeta(selected.BodyPath, ScriniaMcpJsonContext.Default.AgentFileMeta);
-            content = await File.ReadAllTextAsync(selected.BodyPath, cancellationToken);
+            string directory = PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot);
+            string lockPath = Path.Combine(directory, ".lock");
+            if (!PathContainment.IsWithin(directory, lockPath)) throw new ScopeContainmentException("agent");
+            using var entityLock = FileLock.AcquireExclusive(lockPath, TimeSpan.FromSeconds(5), cancellationToken);
+            var pending = new FileEntityTransactionCoordinator(store.WorkspaceRoot)
+                .RecoverPendingEvidence(directory, "agent", subject, cancellationToken);
+            if (pending is not null) return FileEntityFailureResponse(pending, $"agent/{subject}");
+
+            // A prepared transaction can restore an absent Markdown predecessor.
+            // Recheck the physical representations before choosing which body to read.
+            matches = FindMatches();
+            var markdown = matches.Where(member => member.IsMarkdown && File.Exists(member.BodyPath)).ToArray();
+            if (markdown.Length > 0)
+            {
+                var selected = SelectBody(markdown);
+                if (selected is null) return PersonaConflict();
+                _ = ReadSidecarMeta(selected.BodyPath, ScriniaMcpJsonContext.Default.AgentFileMeta);
+                return Loaded(selected, await File.ReadAllTextAsync(selected.BodyPath, cancellationToken));
+            }
         }
-        else if (InspectPersonaRecovery(store, lease, subject, cancellationToken) is { } recovery) return recovery;
-        else if (selected.IsHistorical)
+
+        var nmp = matches.Where(member => !member.IsMarkdown && File.Exists(member.BodyPath)).ToArray();
+        if (nmp.Length == 0)
+            return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);
+        var source = SelectBody(nmp);
+        if (source is null) return PersonaConflict();
+        if (InspectPersonaRecovery(store, lease, subject, cancellationToken) is { } recovery) return recovery;
+        string? content;
+        if (source.IsHistorical)
         {
             if (store is not FileMemoryStore files)
                 return ResponseBuilder.Error("This store cannot verify historical persona recovery evidence.", ErrorCodes.NotSupported);
-            string artifact = await LegacyPersonaInventory.ReadHistoricalArtifactAsync(files, lease, selected, cancellationToken);
+            string artifact = await LegacyPersonaInventory.ReadHistoricalArtifactAsync(files, lease, source, cancellationToken);
             content = DecodeFileEntityBody(Scrinia.Core.Encoding.Nmp2Strategy.Instance.Decode(artifact));
         }
         else
@@ -82,15 +99,26 @@ public sealed partial class ScriniaMcpTools
             // recovery-checked artifact reader. Keep unrelated legacy trees in place on recall.
             using var nonMigrating = store is FileMemoryStore && StoreLayoutMigration.NeedsMigration(store.WorkspaceRoot)
                 ? FileMemoryStore.CreateShared(store.WorkspaceRoot) : null;
-            content = (await LoadRawAgentAsync(nonMigrating ?? store, Path.GetFileNameWithoutExtension(selected.BodyPath),
+            content = (await LoadRawAgentAsync(nonMigrating ?? store, Path.GetFileNameWithoutExtension(source.BodyPath),
                 null, null, cancellationToken))?.Body;
         }
-        if (content is null) return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);
-        SessionBudget.RecordAccess(selected.Address.Value, content.Length);
-        var response = matches.Length > 1
-            ? ResponseBuilder.SuccessWithWarning(content).WithInfo(LegacyPersonaInventory.Retired, LegacyPersonaInventory.Overlap)
-            : ResponseBuilder.Success(content).WithInfo(LegacyPersonaInventory.Retired);
-        return response.WithPath(selected.Address.Value).WithAction("loaded");
+        return content is null ? ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound)
+            : Loaded(source, content);
+
+        LegacyPersonaMember? SelectBody(LegacyPersonaMember[] candidates)
+        {
+            if (candidates.Length > 1) candidates = candidates.Where(member => member.Address.Value == path).ToArray();
+            return candidates.Length == 1 ? candidates[0] : null;
+        }
+
+        McpResponse Loaded(LegacyPersonaMember member, string text)
+        {
+            SessionBudget.RecordAccess(member.Address.Value, text.Length);
+            var response = matches.Length > 1
+                ? ResponseBuilder.SuccessWithWarning(text).WithInfo(LegacyPersonaInventory.Retired, LegacyPersonaInventory.Overlap)
+                : ResponseBuilder.Success(text).WithInfo(LegacyPersonaInventory.Retired);
+            return response.WithPath(member.Address.Value).WithAction("loaded");
+        }
     }
 
     internal McpResponse ListAgents()

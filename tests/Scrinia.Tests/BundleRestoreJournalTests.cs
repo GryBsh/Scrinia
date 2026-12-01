@@ -167,6 +167,19 @@ public sealed class BundleRestoreJournalTests
         BundleRestoreJournalCodec.SerializeValidated(journal, scope.WorkspaceDir, BundleReadLimits.Default).Should().NotBeEmpty();
     }
 
+    [Theory]
+    [InlineData(".scrinia/agent/versions/profile_1.md", "agent-body")]
+    [InlineData(".scrinia/agent/versions/profile_1.meta.json", "agent-meta")]
+    [InlineData(".scrinia/agent/profile.md", "skill-body")]
+    [InlineData(".scrinia/memories/agent/profile.nmp2", "agent-body")]
+    public void PersonaJournalAuthorizationRejectsHistoryAndMismatchedMemberKinds(string path, string kind)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        Action prepare = () => BundleRestoreJournalCodec.CreatePrepared("operation", scope.WorkspaceDir,
+            [Member() with { RelativePath = path, Kind = kind }], BundleReadLimits.Default);
+        prepare.Should().Throw<BundleImportException>();
+    }
+
     [Fact]
     public void ManifestIsOrdinalAndSerializedOutputAndInputAreBounded()
     {

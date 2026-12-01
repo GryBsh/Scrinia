@@ -167,6 +167,42 @@ public sealed class FileEntityTransactionTests
     }
 
     [Fact]
+    public async Task ForgetLegacyMarkdownWithCommittedJournalArchivesTheVerifiedPair()
+    {
+        using var scope = new TestHelpers.StoreScope();
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "target", "before", """{"old":true}""");
+        string directory = PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir);
+        string body = Path.Combine(directory, "target.md");
+        string meta = Path.ChangeExtension(body, ".meta.json");
+        string history = Directory.CreateDirectory(Path.Combine(directory, "versions")).FullName;
+        string otherArchive = Path.Combine(history, "target_other_1.md");
+        File.WriteAllText(otherArchive, "another persona's history");
+        var coordinator = Coordinator(scope);
+        coordinator.FailOnceAt(FileEntityFaultPoint.EvidenceCleanup);
+        try
+        {
+            var committed = await coordinator.ExecuteAsync(new FileEntityMutation(
+                "agent", "target", body, meta, history, "after"u8.ToArray(), "{}"u8.ToArray(), false, false));
+            committed.Outcome.Should().Be(WholeMemoryOutcome.SuccessWithWarning);
+            string evidence = committed.Recovery!.EvidencePath;
+            File.Exists(evidence).Should().BeTrue();
+
+            var result = ResponseParser.Parse(await new ScriniaMcpTools().MemoryForget("/agent/target"));
+
+            result.Status.Should().Be("success");
+            File.Exists(evidence).Should().BeFalse();
+            File.Exists(body).Should().BeFalse();
+            File.Exists(meta).Should().BeFalse();
+            Directory.GetFiles(history, "target_*.md").Where(path => path != otherArchive)
+                .Select(File.ReadAllBytes).Should().ContainSingle().Which.Should().Equal("after"u8.ToArray());
+            Directory.GetFiles(history, "*.meta.json").Select(File.ReadAllBytes)
+                .Should().ContainSingle().Which.Should().Equal("{}"u8.ToArray());
+            File.ReadAllText(otherArchive).Should().Be("another persona's history");
+        }
+        finally { B0FaultSeam.ClearFaults(); }
+    }
+
+    [Fact]
     public async Task MetadataOnly_CommitEvidenceRecoveryVerifiesTheMetadataMember()
     {
         using var scope = new TestHelpers.StoreScope();
