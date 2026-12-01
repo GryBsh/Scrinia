@@ -99,6 +99,7 @@ public sealed class EntityFactMaterializerTests
 
     private sealed class TestRegistration : IBackgroundWorkRegistration
     {
+        public Task UnregisterAsync() { Dispose(); return Task.CompletedTask; }
         public void Dispose() { }
     }
 }

@@ -7,7 +7,10 @@ internal interface IBackgroundWorkParticipant
     bool HasPendingWork { get; }
 }
 
-internal interface IBackgroundWorkRegistration : IDisposable { }
+internal interface IBackgroundWorkRegistration : IDisposable
+{
+    Task UnregisterAsync();
+}
 
 /// <summary>
 /// Tracks detached background work — currently <see cref="IMemoryEventSink"/> dispatch from the

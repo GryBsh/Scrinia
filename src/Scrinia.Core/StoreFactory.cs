@@ -3,8 +3,8 @@ using Scrinia.Core.Search;
 namespace Scrinia.Core;
 
 /// <summary>
-/// Centralized <see cref="IMemoryStore"/> construction so the CLI composition root
-/// (<c>WorkspaceSetup</c>) stays a wiring layer rather than a store constructor.
+/// Constructs the workspace runtime store with its terminal background group.
+/// The compatibility overload uses the reusable legacy group.
 /// The <c>IMultiMemoryParticipantAdapterFactory</c> overload matches the historical
 /// constructor pairing in <see cref="FileMemoryStore"/>.
 /// </summary>

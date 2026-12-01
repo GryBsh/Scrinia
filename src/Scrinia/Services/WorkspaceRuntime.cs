@@ -7,7 +7,7 @@ using Scrinia.Core.Search;
 namespace Scrinia.Services;
 
 internal sealed record RuntimeDependency<T>(T Value, bool TransferOwnership = false);
-internal sealed record WorkspaceRuntimeOptions(bool EnableEmbeddings = true, bool EnableMaintenance = false);
+internal sealed record WorkspaceRuntimeOptions(bool EnableEmbeddings = true, bool EnableMaintenance = false, RankerOptions? Ranker = null);
 internal sealed record WorkspaceRuntimeOverrides(
     RuntimeDependency<IMemoryStore>? Store = null,
     RuntimeDependency<IEmbeddingProvider>? Provider = null,

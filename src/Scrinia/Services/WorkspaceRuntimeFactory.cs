@@ -81,7 +81,7 @@ internal static class WorkspaceRuntimeFactory
             }
             else
             {
-                store = createStore(root, RankerOptions.FromConfig(Resolve), group);
+                store = createStore(root, options.Ranker ?? RankerOptions.FromConfig(Resolve), group);
                 owned.Created(store);
                 ValidateRoot(root, store);
             }
@@ -111,6 +111,8 @@ internal static class WorkspaceRuntimeFactory
             }
             ct.ThrowIfCancellationRequested();
             var runtime = new WorkspaceRuntime(root, services, embeddings, maintenance, owned);
+            if (overrides?.Store is { TransferOwnership: true, Value: FileMemoryStore transferred })
+                transferred.TransferFactWork(group);
             lock (ExitGate) Active.Add(runtime);
             return runtime;
         }

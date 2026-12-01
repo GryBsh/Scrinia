@@ -129,7 +129,9 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
 
     private const int MaxEphemeralEntries = 1000;
     private readonly string _workspaceRoot;
-    private readonly BackgroundWorkGroup _backgroundWork;
+    private BackgroundWorkGroup _backgroundWork;
+    private readonly Lock _factWorkGate = new();
+    private readonly HashSet<Task> _acceptedFactRebuilds = [];
     private readonly WorkspaceAdmission _workspaceAdmission;
     private readonly WholeMemoryTransactionCoordinator _wholeMemoryTransactions;
     private readonly FileEntityTransactionCoordinator _fileEntityTransactions;
@@ -3507,12 +3509,36 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
     {
         bool hadDirtyWork = _factMaterializer.IsDirty;
         _factMaterializer.Invalidate();
-        if (hadDirtyWork)
+        if (!hadDirtyWork) return;
+        lock (_factWorkGate)
+        {
+            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _backgroundWork.Fire(_ =>
             {
-                GetEntityFactStore();
+                try { GetEntityFactStore(); }
+                finally
+                {
+                    lock (_factWorkGate) _acceptedFactRebuilds.Remove(completed.Task);
+                    completed.TrySetResult();
+                }
                 return Task.CompletedTask;
             }, "entity fact rebuild");
+            _acceptedFactRebuilds.Add(completed.Task);
+        }
+    }
+
+    // Jobs accepted before ownership transfer retain their tokens. The runtime waits for
+    // this store's prior jobs and flush before disposing its resources.
+    internal void TransferFactWork(BackgroundWorkGroup group)
+    {
+        lock (_factWorkGate)
+        {
+            if (ReferenceEquals(_backgroundWork, group)) return;
+            Task priorFlush = _factMaterializer.TransferRegistration(group);
+            Task pending = Task.WhenAll(_acceptedFactRebuilds.Append(priorFlush));
+            if (!pending.IsCompleted) group.Fire(_ => pending, "transferred fact work");
+            _backgroundWork = group;
+        }
     }
 
     /// <summary>

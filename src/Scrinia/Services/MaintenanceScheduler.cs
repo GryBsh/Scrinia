@@ -9,8 +9,8 @@ namespace Scrinia.Services;
 // at most one FileMemoryMaintenanceService invocation through the unchanged
 // void BackgroundWork.Fire boundary, then stops. It never enumerates,
 // classifies, deletes, retries, drains unrelated global work, or touches
-// plugins. Program owns the single global drain; this scheduler only closes
-// its own admission, cancels its active invocation, and awaits it.
+// plugins. The owning workspace runtime drains its terminal group after this
+// scheduler closes admission, cancels its active invocation, and awaits it.
 internal sealed class MaintenanceScheduler : IDisposable
 {
     // Fixed code scheduling defaults. These are code constants, never policy

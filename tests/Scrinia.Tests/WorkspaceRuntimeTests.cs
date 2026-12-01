@@ -93,6 +93,133 @@ public sealed class WorkspaceRuntimeTests : IDisposable
         Assert.Equal(0, logger.Disposals);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SettingsFailureAfterSessionCreationPreservesTransferOwnership(bool transferStore)
+    {
+        var created = new Store(_root);
+        var previousGroup = new BackgroundWorkGroup();
+        using var supplied = transferStore ? new FileMemoryStore(_root, null, null, null, previousGroup) : null;
+        string? facts = null;
+        if (supplied is not null)
+        {
+            supplied.Upsert(new ArtifactEntry("memo", "file://memo", 1, 1, DateTimeOffset.UtcNow,
+                Attributes: new() { ["topic"] = ["caller-owned"] }), "local");
+            supplied.GetEntityFactStore();
+            facts = Path.Combine(supplied.GetStoreDirForScope("local"), "facts.json");
+        }
+        string config = Path.Combine(Directory.CreateDirectory(Path.Combine(_root, ".scrinia")).FullName, "config.json");
+        using var provider = new Provider { OnInitialize = () =>
+        {
+            File.WriteAllText(config, "{");
+            Core.Configuration.WorkspaceConfig.InvalidateCache(_root);
+        } };
+        using var logger = new Logger();
+        await Assert.ThrowsAsync<Core.Configuration.ScriniaConfigurationException>(() => WorkspaceRuntimeFactory.OpenAsync(
+            _root, new(), new(Store: supplied is null ? null : new(supplied, true), Provider: new(provider, true),
+                LoggerFactory: new(logger, true)), (_, _, _) => created));
+        Assert.Equal(1, provider.Checks);
+        Assert.Equal(transferStore ? 0 : 1, created.Disposals);
+        Assert.Equal(0, provider.Disposals);
+        Assert.Equal(0, logger.Disposals);
+        if (supplied is not null)
+        {
+            Assert.True(supplied.HasDirtyFactCache);
+            Assert.False(File.Exists(facts));
+            File.Delete(config);
+            Core.Configuration.WorkspaceConfig.InvalidateCache(_root);
+            Assert.True(await previousGroup.DrainAsync(TimeSpan.FromSeconds(5)));
+            Assert.Contains("caller-owned", File.ReadAllText(facts!));
+        }
+        await previousGroup.CompleteAsync(TimeSpan.FromSeconds(5), TimeSpan.Zero);
+    }
+
+    [Theory]
+    [InlineData("created")]
+    [InlineData("borrowed")]
+    [InlineData("transferred")]
+    public async Task ShutdownFlushesOwnedFactWork(string ownership)
+    {
+        using var supplied = ownership == "created" ? null : new FileMemoryStore(_root);
+        var runtime = await WorkspaceRuntimeFactory.OpenAsync(_root, new(false), supplied is null ? null :
+            new(Store: new(supplied, ownership == "transferred")));
+        var store = (FileMemoryStore)runtime.Services.Store;
+        store.Upsert(new ArtifactEntry("memo", "file://memo", 1, 1, DateTimeOffset.UtcNow,
+            Attributes: new Dictionary<string, string[]> { ["topic"] = ["runtime"] }), "local");
+        store.GetEntityFactStore();
+        string facts = Path.Combine(store.GetStoreDirForScope("local"), "facts.json");
+        Assert.True(store.HasDirtyFactCache);
+        Assert.False(File.Exists(facts));
+        var shutdown = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5), TimeSpan.Zero);
+        await shutdown.Completion;
+        Assert.True(shutdown.Completed);
+        Assert.Equal(ownership != "borrowed", File.Exists(facts));
+        if (ownership == "borrowed") Assert.True(store.HasDirtyFactCache);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TransferSettlesAlreadyAcceptedStoreWorkIndependently(bool flush)
+    {
+        var prior = new BackgroundWorkGroup();
+        using var store = new FileMemoryStore(_root, null, null, null, prior);
+        var entry = new ArtifactEntry("memo", "file://memo", 1, 1, DateTimeOffset.UtcNow,
+            Attributes: new Dictionary<string, string[]> { ["topic"] = ["first"] });
+        store.Upsert(entry, "local");
+        store.GetEntityFactStore();
+        string facts = Path.Combine(store.GetStoreDirForScope("local"), "facts.json");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseStore = new ManualResetEventSlim(false);
+        var releaseOther = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var previousRead = FileMemoryStore.ReadObserver;
+        var previousWrite = FileMemoryStore.WriteObserver;
+        Task<bool>? priorDrain = null;
+        void Hold(string path)
+        {
+            if (path != facts) return;
+            entered.TrySetResult();
+            if (!releaseStore.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Held fact work was never released.");
+        }
+        try
+        {
+            prior.Fire(_ => releaseOther.Task, "unrelated prior owner");
+            if (flush)
+            {
+                FileMemoryStore.WriteObserver = (path, _) => Hold(path);
+                priorDrain = prior.DrainAsync(TimeSpan.FromSeconds(20));
+            }
+            else
+            {
+                File.WriteAllText(facts, "{}");
+                FileMemoryStore.ReadObserver = (path, _) => Hold(path);
+                store.Upsert(entry with { Attributes = new() { ["topic"] = ["second"] } }, "local");
+            }
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var runtime = await WorkspaceRuntimeFactory.OpenAsync(_root, new(false), new(Store: new(store, true)));
+            var shutdown = await runtime.ShutdownAsync(TimeSpan.Zero, TimeSpan.Zero);
+            Assert.False(shutdown.Completed);
+            Assert.False(shutdown.Completion.IsCompleted);
+            releaseStore.Set();
+            await shutdown.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Contains(flush ? "first" : "second", File.ReadAllText(facts));
+            Assert.False(releaseOther.Task.IsCompleted);
+            var stillOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            prior.Fire(_ => { stillOpen.SetResult(); return Task.CompletedTask; }, "prior group still accepts work");
+            await stillOpen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            releaseStore.Set();
+            releaseOther.TrySetResult();
+            FileMemoryStore.ReadObserver = previousRead;
+            FileMemoryStore.WriteObserver = previousWrite;
+            if (priorDrain is not null) await priorDrain;
+            await prior.CompleteAsync(TimeSpan.FromSeconds(5), TimeSpan.Zero);
+        }
+    }
+
     [Fact]
     public async Task InitializeTwice_CreatesOnePipeline()
     {

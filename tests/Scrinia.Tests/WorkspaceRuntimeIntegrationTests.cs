@@ -205,8 +205,9 @@ public sealed class WorkspaceRuntimeIntegrationTests
         using var writer = new StreamWriter(requests.Writer.AsStream()) { AutoFlush = true };
         using var reader = new StreamReader(responses.Reader.AsStream());
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var input = new EofStream(requests.Reader.AsStream());
         var serving = command.ServeCoreAsync(scope.WorkspaceDir, true,
-            server => server.WithStreamServerTransport(requests.Reader.AsStream(), responses.Writer.AsStream()), timeout.Token);
+            server => server.WithStreamServerTransport(input, responses.Writer.AsStream()), timeout.Token);
         try
         {
             await writer.WriteLineAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}""");
@@ -217,6 +218,7 @@ public sealed class WorkspaceRuntimeIntegrationTests
             await writer.WriteLineAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remember","arguments":{"path":"owned","content":["payload"],"description":"test"}}}""");
             await caller.Entered.Task.WaitAsync(timeout.Token);
             await requests.Writer.CompleteAsync();
+            await input.Eof.Task.WaitAsync(timeout.Token);
             Assert.True(plugin.HasEventSinkCapability);
             Assert.Equal(0, caller.Disposals);
             Assert.False(serving.IsCompleted);
@@ -282,6 +284,31 @@ public sealed class WorkspaceRuntimeIntegrationTests
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => opening);
         Assert.Equal("preparation failed", error.Message);
         Assert.Equal(1, store.Disposals);
+    }
+
+    private sealed class EofStream(Stream input) : Stream
+    {
+        internal TaskCompletionSource Eof { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            int count = await input.ReadAsync(buffer, ct);
+            if (count == 0 && !buffer.IsEmpty) Eof.TrySetResult();
+            return count;
+        }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+            ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer, offset, count, default).GetAwaiter().GetResult();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() => throw new NotSupportedException();
+        protected override void Dispose(bool disposing) { if (disposing) input.Dispose(); base.Dispose(disposing); }
     }
 
     private sealed class CountingProvider : IEmbeddingProvider

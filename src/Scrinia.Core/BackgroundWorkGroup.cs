@@ -51,11 +51,24 @@ internal sealed class BackgroundWorkGroup
             value = null!;
             return false;
         }
-        public void Dispose()
+        private TaskCompletionSource? _settled;
+        public void Dispose() => _ = UnregisterAsync();
+
+        public Task UnregisterAsync()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            Interlocked.Exchange(ref _participant, null);
-            lock (owner._gate) owner._participants.Remove(this);
+            lock (owner._gate)
+            {
+                Interlocked.Exchange(ref _disposed, 1);
+                Interlocked.Exchange(ref _participant, null);
+                owner._participants.Remove(this);
+                if (ActiveFlushes == 0) return Task.CompletedTask;
+                return (_settled ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+        }
+
+        public void FinishFlush()
+        {
+            if (--ActiveFlushes == 0) _settled?.TrySetResult();
         }
     }
 
@@ -429,7 +442,7 @@ internal sealed class BackgroundWorkGroup
                 : Task.CompletedTask,
             "participant flush", shutdownToken, () =>
             {
-                registration.ActiveFlushes--;
+                registration.FinishFlush();
                 scheduled.Remove(registration);
                 if (!registration.TryGetParticipant(out var participant)) return;
 

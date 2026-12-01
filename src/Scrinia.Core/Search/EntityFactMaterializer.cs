@@ -12,7 +12,7 @@ internal sealed class EntityFactMaterializer : IDisposable
     private readonly object _buildGate = new();
     private readonly Dictionary<string, PendingFactWrite> _dirtyQueue = new(StringComparer.OrdinalIgnoreCase);
     private readonly FactFlushParticipant _flushParticipant;
-    private readonly IBackgroundWorkRegistration _registration;
+    private IBackgroundWorkRegistration _registration;
     private IReadOnlyList<ScopedArtifact>? _cachedSelection;
     private EntityFactStore? _cachedStore;
     private long _generation;
@@ -108,6 +108,13 @@ internal sealed class EntityFactMaterializer : IDisposable
         get { lock (_stateGate) return new Dictionary<string, PendingFactWrite>(_dirtyQueue, StringComparer.OrdinalIgnoreCase); }
     }
     internal IBackgroundWorkParticipant FlushParticipant => _flushParticipant;
+
+    internal Task TransferRegistration(BackgroundWorkGroup owner)
+    {
+        Task priorFlush = _registration.UnregisterAsync();
+        _registration = owner.Register(new FactFlushParticipant(this, priorFlush));
+        return priorFlush;
+    }
 
     internal static string ComputeToken(IEnumerable<ScopedArtifact> items) =>
         EntityFactSidecar.ComputeToken(items.Select(item => (
@@ -252,11 +259,15 @@ internal sealed class EntityFactMaterializer : IDisposable
         return true;
     }
 
-    private sealed class FactFlushParticipant(EntityFactMaterializer owner) : IBackgroundWorkParticipant
+    private sealed class FactFlushParticipant(EntityFactMaterializer owner, Task? priorFlush = null) : IBackgroundWorkParticipant
     {
         public bool IsDisposed => owner._disposed || !owner.IsDirty;
         public bool HasPendingWork => owner.IsDirty;
-        public Task FlushAsync(CancellationToken cancellationToken) => owner.FlushAsync(cancellationToken);
+        public async Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (priorFlush is not null) await priorFlush.ConfigureAwait(false);
+            await owner.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 }
 
