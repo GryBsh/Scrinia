@@ -1,14 +1,14 @@
 # Scrinia architecture simplification design
 
 Date: 2026-12-01
-Status: Draft for design approval
+Status: Approved by the user on 2026-12-01
 Baseline: current checkout based on `3f04b2f7d2a5e10afeee82bd91f7f3d10a17d715`
 
 ## Intent and agreed direction
 
 Reduce Scrinia's maintenance burden and make its components understandable by their present responsibilities. Stored assistant personas overlap with harness-managed instructions and skills. Historical implementation phases should not determine component names. Established libraries should replace custom infrastructure when they remove responsibility without adding disproportionate dependencies or changing important behavior.
 
-The user agreed to the review's phased direction: configuration correctness, persona retirement, deletion and naming cleanup, explicit runtime ownership, then selective library evaluation. That agreement chooses the direction and order; this document specifies the implementation contract for approval. Benchmark work remains paused. Nothing in this design authorizes publication or a benchmark restart.
+The user agreed to the review's phased direction and then approved this design: configuration correctness, persona retirement, deletion and naming cleanup, explicit runtime ownership, then selective library evaluation. This document is the approved implementation contract. Benchmark work remains paused. Nothing in this design authorizes publication or a benchmark restart.
 
 This is a multi-stage project. Stages must remain independently reviewable; they do not need one large refactor or a new project graph. The existing 0.6.0 version remains unchanged. The configuration defect is release-relevant; approving this design does not automatically turn every later cleanup or library experiment into a release gate.
 
