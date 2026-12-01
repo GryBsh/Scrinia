@@ -17,9 +17,9 @@ internal sealed class WorkspaceOperationGate
         {
             ObjectDisposedException.ThrowIf(_stopped is not null, this);
             cancellationToken.ThrowIfCancellationRequested();
-            var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
+            var lease = new WorkspaceOperationLease(this, cancellationToken, _shutdown.Token);
             _active++;
-            return new WorkspaceOperationLease(this, linked);
+            return lease;
         }
     }
 
@@ -61,18 +61,72 @@ internal sealed class WorkspaceOperationGate
     }
 }
 
-internal sealed class WorkspaceOperationLease(WorkspaceOperationGate gate, CancellationTokenSource linked) : IDisposable
+internal sealed class WorkspaceOperationLease : IDisposable
 {
-    private WorkspaceOperationGate? _gate = gate;
-    internal CancellationToken CancellationToken { get; } = linked.Token;
+    private readonly WorkspaceOperationGate _gate;
+    private readonly Lock _sync = new();
+    private readonly CancellationTokenSource _source = new();
+    private readonly CancellationTokenRegistration _callerRegistration;
+    private readonly CancellationTokenRegistration _shutdownRegistration;
+    private int _activeCancellations;
+    private bool _disposed;
+
+    internal WorkspaceOperationLease(WorkspaceOperationGate gate, CancellationToken caller, CancellationToken shutdown)
+    {
+        _gate = gate;
+        CancellationToken = _source.Token;
+        _callerRegistration = caller.UnsafeRegister(static state => ((WorkspaceOperationLease)state!).Cancel(), this);
+        _shutdownRegistration = shutdown.UnsafeRegister(static state => ((WorkspaceOperationLease)state!).Cancel(), this);
+    }
+
+    internal CancellationToken CancellationToken { get; }
+
+    private void Cancel()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+                return;
+            _activeCancellations++;
+        }
+        try
+        {
+            // Either parent can synchronously execute a callback that ends the owning operation.
+            _source.Cancel();
+        }
+        finally
+        {
+            bool release;
+            lock (_sync)
+            {
+                _activeCancellations--;
+                release = _disposed && _activeCancellations == 0;
+            }
+            if (release)
+                Release();
+        }
+    }
 
     public void Dispose()
     {
-        var owner = Interlocked.Exchange(ref _gate, null);
-        if (owner is null)
-            return;
-        // Unregister outside the gate lock. An executing cancellation callback may need the gate.
-        linked.Dispose();
-        owner.Release();
+        lock (_sync)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            if (_activeCancellations != 0)
+                return; // The last cancellation dispatcher releases after its callbacks return.
+        }
+        Release();
+    }
+
+    private void Release()
+    {
+        // A competing parent callback can still be entering Cancel. It observes _disposed
+        // before touching the source. Unregister never waits on the current dispatcher.
+        _callerRegistration.Unregister();
+        _shutdownRegistration.Unregister();
+        _source.Dispose();
+        _gate.Release();
     }
 }

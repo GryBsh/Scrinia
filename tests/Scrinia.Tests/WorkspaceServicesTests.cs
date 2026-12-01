@@ -141,6 +141,34 @@ public sealed class WorkspaceServicesTests
     }
 
     [Fact]
+    public async Task GateStop_WaitsForCallerCancellationCallbackAfterLastLeaseExits()
+    {
+        var gate = new WorkspaceOperationGate();
+        using var caller = new CancellationTokenSource();
+        using var lease = gate.Enter(caller.Token);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var callback = lease.CancellationToken.Register(() =>
+        {
+            lease.Dispose();
+            entered.SetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        });
+
+        Task canceled = caller.CancelAsync();
+        Task stopped;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            stopped = gate.StopAsync();
+            Assert.False(stopped.IsCompleted);
+            Assert.False(canceled.IsCompleted);
+        }
+        finally { release.Set(); }
+        await Task.WhenAll(canceled, stopped).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task StoppedRuntime_RejectsAllTenTools()
     {
         using var scope = new TestHelpers.StoreScope();
