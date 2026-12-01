@@ -40,7 +40,7 @@ Func<int, bool> classifier = _ =>
 | T1 | 1 | `[1]` | 1 | `acb196b7441854fa525eca3a1afb7fbd718bd905d1c79827c4e76b5d62733b0e` |
 | Candidate | 3 | `[0, 0, 0]` | 3 | `e9af3c4240aaca29c5ade2057feb1adbc232084aec6f3cc9a679f28d0d241d59` |
 
-Both package assemblies reported informational version `0.6.0+` followed by the corresponding full Git SHA above. A separate run against the candidate's Debug test assembly produced the same three-call outcome.
+Both package assemblies reported informational version `0.6.0+` followed by the corresponding full Git SHA above. A separate run against the candidate's Debug `Scrinia.Core.dll` from the test output directory produced the same three-call outcome.
 
 The candidate wraps the operation in a separate asynchronous lambda to produce Polly's internal result payload. Its synchronous modification of the execution context disappears on return from that boundary. A caller can therefore repeat work that succeeded on the first attempt under T1.
 
