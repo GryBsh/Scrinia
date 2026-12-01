@@ -55,7 +55,17 @@ public partial class ScriniaCommands
 
     private static async Task CloseRuntimeAsync(WorkspaceRuntime runtime)
     {
-        var result = await runtime.ShutdownAsync(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2));
+        RuntimeShutdownResult result;
+        try
+        {
+            result = await runtime.ShutdownAsync(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2));
+        }
+        catch (Exception)
+        {
+            // Cleanup can fail after a durable write. Preserve the command's result or original exception.
+            Console.Error.WriteLine("[scrinia:warn] Workspace cleanup failed.");
+            return;
+        }
         if (!result.Completed)
             Console.Error.WriteLine(
                 "[scrinia:warn] Background and derived-cache work did not finish within 10s and was cancelled. " +

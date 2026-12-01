@@ -131,6 +131,64 @@ public sealed class WorkspaceRuntimeIntegrationTests
         Assert.Equal(1, store.Disposals);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CleanupFailure_PreservesCommandOutcome(bool commandThrows)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        var store = new CleanupFailureStore(TestHelpers.Store);
+        using var offline = new NullEmbeddingProvider();
+        var command = new ScriniaCommands
+        {
+            RuntimeOverrides = new(Store: new(store, TransferOwnership: true), Provider: new(offline), EventSink: new(null))
+        };
+        using var diagnostic = new StringWriter();
+        using var output = new StringWriter();
+        var priorError = Console.Error;
+        var priorOutput = Console.Out;
+        try
+        {
+            Console.SetError(diagnostic);
+            Console.SetOut(output);
+            if (commandThrows)
+            {
+                var error = await Record.ExceptionAsync(() => command.List(scope.WorkspaceDir, json: true));
+                Assert.Same(store.ListError, error);
+            }
+            else
+            {
+                string input = Path.Combine(scope.TempDir, "input.txt");
+                await File.WriteAllTextAsync(input, "committed content");
+                Assert.Equal(0, await command.Store("entry", input, scope.WorkspaceDir, json: true));
+                var result = System.Text.Json.JsonSerializer.Deserialize(output.ToString(), CliJsonContext.Default.CliStoreOutput);
+                Assert.Equal("entry", result?.Name);
+                Assert.Contains("status: success", result?.Message);
+                Assert.Equal("committed content", ResponseParser.Parse(await new ScriniaMcpTools().MemoryRecall("entry")).Content);
+            }
+        }
+        finally
+        {
+            Console.SetError(priorError);
+            Console.SetOut(priorOutput);
+        }
+        Assert.Equal(1, store.Disposals);
+        Assert.Contains("[scrinia:warn] Workspace cleanup failed", diagnostic.ToString());
+        Assert.DoesNotContain(CleanupFailureStore.SensitiveDetail, diagnostic.ToString());
+    }
+
+    private sealed class CleanupFailureStore(IMemoryStore inner) : FakeMemoryStore, IDisposable
+    {
+        internal const string SensitiveDetail = "sensitive disposal details";
+        public int Disposals { get; private set; }
+        public InvalidDataException ListError { get; } = new("original command failure");
+        public override string WorkspaceRoot => inner.WorkspaceRoot;
+        public override Task<ArtifactEntry> StoreAsync(MemoryWrite write, CancellationToken ct = default) =>
+            inner.StoreAsync(write, ct);
+        public override List<ScopedArtifact> ListScoped(IReadOnlyList<string>? scopes = null) => throw ListError;
+        public void Dispose() { Disposals++; throw new IOException(SensitiveDetail); }
+    }
+
     [Fact]
     public async Task StdioStop_PreservesResourceUriAndPluginLifetime()
     {
