@@ -27,7 +27,7 @@ internal static class RememberEnvelopeFixture
             case "replaced":
                 return await DriveReplacedAsync();
             case "success-with-warning":
-                return await DriveSuccessWithWarningAsync();
+                return (await DriveSuccessWithWarningAsync()).Response;
             case "recovery-required":
                 return await DriveRecoveryRequiredAsync();
             default:
@@ -54,18 +54,34 @@ internal static class RememberEnvelopeFixture
             MemoryAddress.Parse("/b1/remember-replaced"), actionLabel: ActionLabel);
     }
 
-    private static async Task<McpResponse> DriveSuccessWithWarningAsync()
+    public static async Task<(McpResponse Response, string? OperationId)> DriveSuccessWithWarningAsync()
     {
         using var scope = new TestHelpers.StoreScope();
-        var store = (FileMemoryStore)TestHelpers.Store;
         var tools = new ScriniaMcpTools();
         await tools.Remember(["existing memory"], MemoryAddress.Parse("/b1/remember-warning"),
             actionLabel: ActionLabel);
-        // Post-commit prune/archive cleanup fails: the whole-memory commit still lands, but the
-        // facade promotes the result to success_with_warning.
-        store.FailOnceAt(WholeMemoryFaultPoint.ArchiveCleanup);
-        return await tools.Remember(["second write with cleanup pending"],
-            MemoryAddress.Parse("/b1/remember-warning"), actionLabel: ActionLabel);
+
+        // Capture the transaction ID at the same boundary where archive cleanup fails.
+        string? operationId = null;
+        var prior = FileMemoryStore.WholeMemoryFaultInjector;
+        FileMemoryStore.WholeMemoryFaultInjector = (point, id) =>
+        {
+            if (point != WholeMemoryFaultPoint.ArchiveCleanup || operationId is not null)
+                return null;
+
+            operationId = id;
+            return new IOException("injected archive cleanup failure");
+        };
+        try
+        {
+            McpResponse response = await tools.Remember(["second write with cleanup pending"],
+                MemoryAddress.Parse("/b1/remember-warning"), actionLabel: ActionLabel);
+            return (response, operationId);
+        }
+        finally
+        {
+            FileMemoryStore.WholeMemoryFaultInjector = prior;
+        }
     }
 
     private static async Task<McpResponse> DriveRecoveryRequiredAsync()

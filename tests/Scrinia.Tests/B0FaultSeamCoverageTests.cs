@@ -5,8 +5,7 @@ using Xunit;
 
 namespace Scrinia.Tests;
 
-/// <summary>B1 Task 8: each of the six single-memory operations carries a <see cref="B0Result"/> and
-/// surfaces its mapped fault phase through the unified <see cref="B0FaultSeam"/>. The first four tests
+/// <summary>Exercises operation fault phases through the unified <see cref="B0FaultSeam"/>. The first four tests
 /// pin the phase-enum interoperation for the four mapped fault points (whole-memory remember/compact,
 /// file-entity sidecar, restore-journal import, durable-write migration/bundle); the fifth drives the
 /// remember operation end-to-end through the whole-live-artifact-write phase to prove the fault surfaces

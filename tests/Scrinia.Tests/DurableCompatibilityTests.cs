@@ -10,7 +10,7 @@ using Xunit;
 
 namespace Scrinia.Tests;
 
-public class B0CompatibilityHarness
+public class DurableCompatibilityTests
 {
     private const string Fixtures = "Fixtures";
 
@@ -62,15 +62,6 @@ public class B0CompatibilityHarness
         }
         Assert.Equal(FormatDisposition.Refuse,
             FormatVersion.Evaluate(DurableFormats.Registry["nmp2-body"], 99));
-    }
-
-    [Fact]
-    public void CurrentAppendEvidence_ReturnsAppended_ThroughB0Result()
-    {
-        var append = new AppendStoreResult(AppendStoreOutcome.Appended, null, "op-harness");
-        B0Result b0 = B0ResultWrappers.FromAppend(append);
-        Assert.Equal(B0Outcome.Appended, b0.Outcome);
-        Assert.Equal("op-harness", b0.CorrelationId);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -31,7 +32,7 @@ namespace Scrinia.Tests;
 /// write seam (<see cref="FileMemoryStore.InvokeWriteSidecarForTest"/>) so a regression that ever
 /// added a recovery/transaction field to <see cref="ArtifactEntry"/> fails here.</para>
 /// </summary>
-public sealed partial class B6CarrierInvarianceTests
+public sealed partial class ArtifactCarrierContractTests
 {
     private static readonly string[] ExpectedStrategyIdOriginalBytesCrc32 = new[] { "StrategyId", "OriginalBytes", "Crc32" };
     private static readonly string[] ExpectedAppendJournalRestoreJournalRecoveryEnvelopeMultiMemoryTransactionBundleRestoreJournal = new[] { "append-journal", "restore-journal", "recovery-envelope", "multi-memory-transaction", "bundle-restore-journal" };
@@ -207,5 +208,15 @@ public sealed partial class B6CarrierInvarianceTests
         ];
         controlData.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count().Should().Be(5,
             "each control-data format is its own distinct contract");
+    }
+
+    [Fact]
+    public void RawSnapshot_CapturePreservesBytesAndHash()
+    {
+        byte[] original = [9, 9];
+        RawMemberSnapshot raw = RawMemberSnapshot.Capture("/x/nmp2", false, original);
+
+        Assert.Equal(original, raw.Bytes);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(raw.Bytes)), raw.Sha256);
     }
 }

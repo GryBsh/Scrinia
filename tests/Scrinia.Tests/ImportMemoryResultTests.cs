@@ -1,28 +1,30 @@
 using Scrinia.Core;
+using Scrinia.Core.Models;
 using Xunit;
 
 namespace Scrinia.Tests;
 
 /// <summary>
-/// Coverage for the per-memory import result (<see cref="ImportMemoryResult"/>) that
-/// <c>FileMemoryStore.ImportTopicEntries</c> returns: the B0 boundary maps it through
-/// <c>FromImport</c> identically to <c>FromWhole</c>, and the store reports the Created/Replaced
-/// outcome threaded from the journaled publish plus the scoped restore-journal transaction id.
+/// Verifies that the per-memory import result (<see cref="ImportMemoryResult"/>) carries the outcome
+/// of the journaled write and the scoped restore-journal transaction ID.
 /// </summary>
 public class ImportTopicEntriesResultTests
 {
     [Fact]
-    public void FromImport_MapsImportResultToSameEnvelopeAsRemember()
+    public void ImportMemoryResult_UsesWholeMemoryOutcomeAndCarriesRecovery()
     {
+        var recovery = new RecoveryInfo("/scope/.restore-journal.json", "recoveryRequired",
+            "resolve retained restore journal", "completed-journal cleanup deferred");
         ImportMemoryResult import = new(
-            WholeMemoryOutcome.Created, null,
-            "47bf1102-0000-0000-0000-000000000000", null, null);
-        WholeMemoryResult remember = new(
-            WholeMemoryOutcome.Created, null,
-            "47bf1102-0000-0000-0000-000000000000", null, null);
-        Assert.Equal(
-            B0ResultWrappers.FromWhole(remember),
-            B0ResultWrappers.FromImport(import));
+            WholeMemoryOutcome.Replaced,
+            new ArtifactEntry(MemoryAddress.Parse("/api/flow"), "artifacts/api/flow.nmp2", 1, 12, DateTimeOffset.UtcNow),
+            "47bf1102-0000-0000-0000-000000000000",
+            "Import committed; completed-journal cleanup deferred.",
+            recovery);
+
+        Assert.Equal(WholeMemoryOutcome.Replaced, import.Outcome);
+        Assert.Equal("47bf1102-0000-0000-0000-000000000000", import.OperationId);
+        Assert.Same(recovery, import.Recovery);
     }
 
     [Fact]
