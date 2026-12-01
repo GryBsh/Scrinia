@@ -33,23 +33,23 @@ public sealed class FileEntityTransactionTests
         File.ReadAllText(archivedMeta).Should().Contain(oldMeta.Trim());
     }
 
-    [Fact]
-    public async Task AgentRewrite_PreservesUnknownSidecarFields()
+    [Theory]
+    [InlineData("""{"createdAt":"2026-01-01T00:00:00Z","futureField":42}""")]
+    [InlineData("""{"v":999}""")]
+    [InlineData("not-json")]
+    public async Task RefusedAgentRewritePreservesBodySidecarAndArchives(string metadata)
     {
         using var scope = new TestHelpers.StoreScope();
-        var tools = new ScriniaMcpTools();
-        await tools.MemoryRemember(path: "/agent/profile", content: ["old profile"], description: "old profile");
-        string body = Path.Combine(PathRouter.ToFileEntityDir("agent", TestHelpers.Store.WorkspaceRoot), "profile.md");
-        string meta = Path.ChangeExtension(body, ".meta.json");
-        File.WriteAllText(meta, "{\"createdAt\":\"2026-01-01T00:00:00Z\",\"futureField\":42}");
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "profile", "old profile", metadata);
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
 
-        await tools.MemoryRemember(path: "/agent/profile", content: ["new profile"], description: "new profile");
+        var response = ResponseParser.Parse(await new ScriniaMcpTools().MemoryRemember(
+            "/agent/profile", ["new profile"], "new profile", replace: true));
 
-        string rewritten = File.ReadAllText(meta);
-        rewritten.Should().Contain("futureField");
-        rewritten.Should().Contain("2026-01-01");
-        Directory.GetFiles(Path.Combine(Path.GetDirectoryName(body)!, "versions"))
-            .Should().HaveCount(2);
+        response.ErrorCode.Should().Be(ErrorCodes.ReservedPathOperationForbidden);
+        LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
+        Directory.Exists(Path.Combine(PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir), "versions"))
+            .Should().BeFalse();
     }
 
     [Fact]
@@ -85,44 +85,6 @@ public sealed class FileEntityTransactionTests
         await act.Should().ThrowAsync<DurableWriteException>();
         File.ReadAllText(body).Should().Contain("old instructions");
         File.ReadAllText(meta).Should().Be("not-json");
-        (Directory.Exists(versions) ? Directory.GetFiles(versions).Length : 0).Should().Be(0);
-    }
-
-    [Fact]
-    public async Task AgentRewrite_WithMalformedSidecarRefusesBeforeChangingAnyMember()
-    {
-        using var scope = new TestHelpers.StoreScope();
-        var tools = new ScriniaMcpTools();
-        await tools.MemoryRemember(path: "/agent/task6-malformed", content: ["old profile"], description: "old profile");
-        string body = Path.Combine(PathRouter.ToFileEntityDir("agent", TestHelpers.Store.WorkspaceRoot), "task6-malformed.md");
-        string meta = Path.ChangeExtension(body, ".meta.json");
-        File.WriteAllText(meta, "not-json");
-        string versions = Path.Combine(Path.GetDirectoryName(body)!, "versions");
-
-        Func<Task> act = () => tools.MemoryRemember(path: "/agent/task6-malformed", content: ["new profile"], description: "new profile");
-
-        await act.Should().ThrowAsync<DurableWriteException>();
-        File.ReadAllText(body).Should().Be("old profile");
-        File.ReadAllText(meta).Should().Be("not-json");
-        (Directory.Exists(versions) ? Directory.GetFiles(versions).Length : 0).Should().Be(0);
-    }
-
-    [Fact]
-    public async Task AgentRewrite_WithNewerSidecarRefusesBeforeChangingAnyMember()
-    {
-        using var scope = new TestHelpers.StoreScope();
-        var tools = new ScriniaMcpTools();
-        await tools.MemoryRemember(path: "/agent/task6-newer", content: ["old profile"], description: "old profile");
-        string body = Path.Combine(PathRouter.ToFileEntityDir("agent", TestHelpers.Store.WorkspaceRoot), "task6-newer.md");
-        string meta = Path.ChangeExtension(body, ".meta.json");
-        File.WriteAllText(meta, "{\"v\":999}");
-        string versions = Path.Combine(Path.GetDirectoryName(body)!, "versions");
-
-        Func<Task> act = () => tools.MemoryRemember(path: "/agent/task6-newer", content: ["new profile"], description: "new profile");
-
-        await act.Should().ThrowAsync<ScopeReadOnlyException>();
-        File.ReadAllText(body).Should().Be("old profile");
-        File.ReadAllText(meta).Should().Contain("999");
         (Directory.Exists(versions) ? Directory.GetFiles(versions).Length : 0).Should().Be(0);
     }
 
@@ -186,27 +148,22 @@ public sealed class FileEntityTransactionTests
     }
 
     [Fact]
-    public async Task AgentRewriteFailureReturnsDurableErrorWithoutClaimingSuccess()
+    public async Task LegacyAgentDeleteFailureReturnsDurableErrorAndRestoresBothMembers()
     {
         using var scope = new TestHelpers.StoreScope();
-        var tools = new ScriniaMcpTools();
-        await tools.MemoryRemember(path: "/agent/failure", content: ["old profile"], description: "old profile");
-        DurableFile.FailureInjector = static (phase, _) =>
-            phase == DurableWritePhase.BeforeMove ? new IOException("injected") : null;
-
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "failure", "old profile", """{"extension":42}""");
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
+        var coordinator = Coordinator(scope);
+        coordinator.FailOnceAt(FileEntityFaultPoint.AfterBodyDelete);
         try
         {
-            var response = ResponseParser.Parse(
-                await tools.MemoryRemember(path: "/agent/failure", content: ["new profile"], description: "new profile"));
-
+            var response = ResponseParser.Parse(await new ScriniaMcpTools().MemoryForget("/agent/failure"));
             response.ErrorCode.Should().Be(ErrorCodes.DurableWriteFailed);
-            response.Status.Should().NotBe("success");
+            response.Status.Should().Be("error");
             response.OperationId.Should().NotBeNullOrWhiteSpace();
+            LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
         }
-        finally
-        {
-            DurableFile.FailureInjector = null;
-        }
+        finally { B0FaultSeam.ClearFaults(); }
     }
 
     [Fact]
