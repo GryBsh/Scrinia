@@ -145,6 +145,26 @@ public sealed class SharedPersonaCompatibilityTests
     }
 
     [Theory]
+    [InlineData(true, "topics/agent")]
+    [InlineData(false, "topics/entity/agent")]
+    public async Task FirstSharedForget_PreservesEmptyHistoricalDirectory(bool markdown, string historicalScope)
+    {
+        using var fixture = new SharedOperationFixture();
+        if (markdown) LegacyPersonaFixture.SeedMarkdown(fixture.BaseRoot, "old", "markdown body");
+        else await SeedNmp(fixture.BaseRoot, ValidMetadata);
+        string directory = Directory.CreateDirectory(Path.Combine(fixture.BaseRoot, ".scrinia", historicalScope)).FullName;
+        var tools = fixture.Restart();
+        (await tools.List("team")).Should().Contain("/agent/old");
+        Directory.EnumerateFileSystemEntries(directory).Should().BeEmpty();
+
+        string result = await tools.Forget("team", "/agent/old");
+
+        result.Should().Contain("mutation: applied");
+        Directory.EnumerateFileSystemEntries(directory).Should().BeEmpty();
+        (await fixture.Restart().Recall("team", "/agent/old")).Should().Contain("SHARED_ENTRY_NOT_FOUND");
+    }
+
+    [Theory]
     [InlineData(false, "topics/memory/agent", ".restore-journal.json")]
     [InlineData(true, "store/agent", "versions/.append-journal.json")]
     [InlineData(true, "memories/agent", ".restore-journal.json")]

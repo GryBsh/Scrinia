@@ -56,24 +56,39 @@ internal static class LegacyPersonaInventory
         var held = new NmpScopeLocks();
         try
         {
-            // All readers acquire historical locks in the same order, ahead of the current
-            // scope (which the ordinary current-layout reader/transaction can acquire itself).
-            bool verifiedRequiredDirectory = requiredDirectory is null;
-            foreach (var (directory, _) in NmpDirectories(store.WorkspaceRoot)
-                .Where(item => includeCurrent || item.Historical)
-                .OrderByDescending(item => item.Historical).ThenBy(item => item.Directory, StringComparer.Ordinal))
-            {
-                ct.ThrowIfCancellationRequested();
-                string lockPath = Path.Combine(directory, ".lock");
-                if (!PathContainment.IsWithin(directory, lockPath)) throw new ScopeContainmentException("local:agent");
-                held.Add(FileLock.AcquireShared(lockPath, TimeSpan.FromSeconds(5), ct));
-                VerifyRecovery(store, directory, ct);
-                if (directory == requiredDirectory) verifiedRequiredDirectory = true;
-            }
-            if (!verifiedRequiredDirectory) throw new ScopeContainmentException("local:agent");
+            InspectNmpScopes(store, includeCurrent, held, requiredDirectory, ct);
             return held;
         }
         catch { held.Dispose(); throw; }
+    }
+
+    internal static void VerifyNmpRecoveryBeforeDeletion(IMemoryStore store, WorkspaceLease lease,
+        bool includeCurrent, CancellationToken ct)
+    {
+        // Exclusive admission prevents competing writes. Creating a historical scope lock
+        // here would change the shared base fingerprint between its two freshness checks.
+        lease.AssertValid(store.WorkspaceRoot, requireExclusive: true);
+        InspectNmpScopes(store, includeCurrent, readLocks: null, requiredDirectory: null, ct);
+    }
+
+    private static void InspectNmpScopes(IMemoryStore store, bool includeCurrent, NmpScopeLocks? readLocks,
+        string? requiredDirectory, CancellationToken ct)
+    {
+        // Shared-admission readers lock historical scopes in order, ahead of the current
+        // scope (which the ordinary current-layout reader can acquire itself).
+        bool verifiedRequiredDirectory = requiredDirectory is null;
+        foreach (var (directory, _) in NmpDirectories(store.WorkspaceRoot)
+            .Where(item => includeCurrent || item.Historical)
+            .OrderByDescending(item => item.Historical).ThenBy(item => item.Directory, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            string lockPath = Path.Combine(directory, ".lock");
+            if (!PathContainment.IsWithin(directory, lockPath)) throw new ScopeContainmentException("local:agent");
+            if (readLocks is not null) readLocks.Add(FileLock.AcquireShared(lockPath, TimeSpan.FromSeconds(5), ct));
+            VerifyRecovery(store, directory, ct);
+            if (directory == requiredDirectory) verifiedRequiredDirectory = true;
+        }
+        if (!verifiedRequiredDirectory) throw new ScopeContainmentException("local:agent");
     }
 
     private sealed class NmpScopeLocks : IDisposable

@@ -144,7 +144,7 @@ internal static class SharedMemoryOperations
         {
             try
             {
-                using var competingScopes = LegacyPersonaInventory.HoldNmpRecoveryBarrier(runtime.Store, lease.Admission,
+                LegacyPersonaInventory.VerifyNmpRecoveryBeforeDeletion(runtime.Store, lease.Admission,
                     includeCurrent: existing!.IsFileEntity, ct);
             }
             catch (RestoreRecoveryException) { throw new SharedOperationException("SHARED_BASE_UNAVAILABLE"); }

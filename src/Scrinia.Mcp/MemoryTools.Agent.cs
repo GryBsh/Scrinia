@@ -237,11 +237,7 @@ public sealed partial class ScriniaMcpTools
             return ResponseBuilder.Error($"Agent '{subject}' not found.", ErrorCodes.NotFound);
         var member = matches[0];
         if (!member.IsHistorical)
-        {
-            // Exclusive workspace admission keeps the verified directories stable through deletion.
-            using var competingScopes = LegacyPersonaInventory.HoldNmpRecoveryBarrier(store, lease,
-                includeCurrent: member.IsMarkdown, cancellationToken);
-        }
+            LegacyPersonaInventory.VerifyNmpRecoveryBeforeDeletion(store, lease, includeCurrent: member.IsMarkdown, cancellationToken);
         if (!member.IsMarkdown)
         {
             if (InspectPersonaRecovery(store, lease, subject, cancellationToken) is { } recovery) return recovery;

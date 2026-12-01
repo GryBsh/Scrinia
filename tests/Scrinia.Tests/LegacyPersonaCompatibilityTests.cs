@@ -189,6 +189,29 @@ public sealed class LegacyPersonaCompatibilityTests
     }
 
     [Fact]
+    public void SharedWorkspaceAdmission_RequiresScopeLocksForPersonaInspection()
+    {
+        using var scope = new TestHelpers.StoreScope();
+        string historical = Directory.CreateDirectory(Path.Combine(scope.WorkspaceDir, ".scrinia", "topics", "agent")).FullName;
+        using var lease = new WorkspaceAdmission(scope.WorkspaceDir, null).EnterRead(TimeSpan.FromSeconds(1), default);
+        Action inspectForDeletion = () => LegacyPersonaInventory.VerifyNmpRecoveryBeforeDeletion(
+            TestHelpers.Store, lease, includeCurrent: false, default);
+        inspectForDeletion.Should().Throw<InvalidOperationException>().WithMessage("*exclusive workspace lease*");
+        Directory.EnumerateFileSystemEntries(historical).Should().BeEmpty();
+
+        string lockPath = Path.Combine(historical, ".lock");
+        using (LegacyPersonaInventory.HoldNmpRecoveryBarrier(TestHelpers.Store, lease, includeCurrent: false, default))
+        {
+            Action competingWriter = () =>
+            {
+                using var writer = FileLock.AcquireExclusive(lockPath, TimeSpan.FromMilliseconds(100));
+            };
+            competingWriter.Should().Throw<FileLockTimeoutException>();
+        }
+        using var released = FileLock.AcquireExclusive(lockPath, TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
     public async Task HistoricalLayout_RefusesSameNameNmpInDifferentDirectories()
     {
         using var scope = new TestHelpers.StoreScope();
