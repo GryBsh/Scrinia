@@ -14,9 +14,10 @@ namespace Scrinia.Commands;
 /// </summary>
 internal static class EmbeddingsHost
 {
-    private static readonly Lock LegacyGate = new();
-    private static EmbeddingSession? _legacySession;
-    private static EmbeddingSession? _legacySearchOwner;
+    private static readonly SemaphoreSlim LegacyGate = new(1, 1);
+    // Ambient callers can retain published contributors without an operation lease. Only
+    // terminal cleanup can retire their sessions, even after a later load replaces the defaults.
+    private static readonly List<EmbeddingSession> LegacySessions = [];
     private static readonly AsyncLocal<EmbeddingProviderOverride?> _embeddingProviderOverride = new();
 
     /// <summary>Temporarily replaces provider discovery for an isolated test flow.</summary>
@@ -35,50 +36,40 @@ internal static class EmbeddingsHost
     }
 
     /// <summary>Publishes the legacy ambient pipeline. Explicit runtimes use their own fixed services.</summary>
-    internal static async Task LoadPluginsAsync(string workspaceRoot, CancellationToken ct = default)
+    internal static Task LoadPluginsAsync(string workspaceRoot, CancellationToken ct = default) =>
+        LoadPluginsAsync(workspaceRoot, null, ct);
+
+    internal static async Task LoadPluginsAsync(string workspaceRoot, RuntimeDependency<IEmbeddingProvider>? provider, CancellationToken ct)
     {
         if (_embeddingProviderOverride.Value is not null) return;
-        var session = await EmbeddingSession.CreateLegacyAsync(workspaceRoot, MemoryStoreContext.Current,
-            key => WorkspaceRuntimeFactory.GetConfigValue(workspaceRoot, key), null, ct).ConfigureAwait(false);
-        EmbeddingSession? prior;
-        EmbeddingSession? priorSearch;
-        lock (LegacyGate)
+        string root = WorkspaceAdmission.CanonicalRoot(workspaceRoot);
+        await LegacyGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            prior = _legacySession;
-            priorSearch = _legacySearchOwner;
+            var session = await EmbeddingSession.CreateLegacyAsync(root, MemoryStoreContext.Current,
+                key => WorkspaceRuntimeFactory.GetConfigValue(root, key),
+                provider is null ? null : new(Provider: provider), ct).ConfigureAwait(false);
+            LegacySessions.Add(session);
             if (!session.PreserveLegacySearchOnFallback || SearchContributorContext.Default is null)
-            {
                 SearchContributorContext.Default = session.SearchContributor;
-                _legacySearchOwner = session;
-            }
             EntityGraphScoreContext.Default = session.EntityContributor;
             MemoryEventSinkContext.Default = session.EventSink;
-            _legacySession = session;
-            // A degraded legacy reload can keep an earlier search contributor installed.
-            if (ReferenceEquals(prior, _legacySearchOwner)) prior = null;
-            if (ReferenceEquals(priorSearch, _legacySearchOwner)) priorSearch = null;
         }
-        await DisposeLegacyPairAsync(prior, priorSearch).ConfigureAwait(false);
+        finally { LegacyGate.Release(); }
     }
 
-    internal static Task CloseLegacySessionsAsync()
+    // Process-exit fallback or a test that has settled its raw ambient consumers.
+    internal static async Task CloseLegacySessionsAsync()
     {
-        EmbeddingSession? current;
-        EmbeddingSession? search;
-        lock (LegacyGate)
+        await LegacyGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            current = _legacySession;
-            search = _legacySearchOwner;
-            _legacySession = _legacySearchOwner = null;
+            var retiring = new RuntimeResources();
+            foreach (var session in LegacySessions) retiring.Created(session);
+            LegacySessions.Clear();
+            await retiring.DisposeAsync(published: true).ConfigureAwait(false);
         }
-        return DisposeLegacyPairAsync(current, search);
-    }
-
-    private static async Task DisposeLegacyPairAsync(EmbeddingSession? current, EmbeddingSession? search)
-    {
-        if (current is not null) await current.DisposeAsync().ConfigureAwait(false);
-        if (search is not null && !ReferenceEquals(current, search))
-            await search.DisposeAsync().ConfigureAwait(false);
+        finally { LegacyGate.Release(); }
     }
 
     internal static async Task<EmbeddingReindexer.Result?> ForceReindexAsync(string workspaceRoot, CancellationToken ct = default)
@@ -90,19 +81,28 @@ internal static class EmbeddingsHost
             return null;
         }
 
+        string root = WorkspaceAdmission.CanonicalRoot(workspaceRoot);
+        WorkspaceRuntimeFactory.ValidateRoot(root, store);
         if (_embeddingProviderOverride.Value is { } injected)
         {
             if (injected.Provider is null) return null;
             // Borrow the injected provider for just this invocation, skipping startup reindex.
-            await using var session = await EmbeddingSession.CreateLegacyAsync(workspaceRoot, null,
-                key => WorkspaceRuntimeFactory.GetConfigValue(workspaceRoot, key),
+            await using var session = await EmbeddingSession.CreateLegacyAsync(root, null,
+                key => WorkspaceRuntimeFactory.GetConfigValue(root, key),
                 new(Provider: new(injected.Provider)), ct).ConfigureAwait(false);
             return await session.ForceReindexAsync(store, ct).ConfigureAwait(false);
         }
-        if (_legacySession is { } active)
-            return await active.ForceReindexAsync(store, ct).ConfigureAwait(false);
-        Console.Error.WriteLine("[scrinia:warn] Reindex skipped: no embedding provider is available. Run `scri setup` first.");
-        return null;
+        await LegacyGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var active = LegacySessions.FindLast(session =>
+                string.Equals(session.Root, root, WorkspaceRuntimeFactory.RootComparison));
+            if (active is not null)
+                return await active.ForceReindexAsync(store, ct).ConfigureAwait(false);
+            Console.Error.WriteLine("[scrinia:warn] Reindex skipped: no embedding provider is available. Run `scri setup` first.");
+            return null;
+        }
+        finally { LegacyGate.Release(); }
     }
 
     /// <summary>True when <paramref name="provider"/> is one of the network-backed providers

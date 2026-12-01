@@ -55,7 +55,9 @@ internal sealed class WorkspaceRuntime(
     MaintenanceScheduler? maintenance, RuntimeResources resources) : IAsyncDisposable
 {
     private readonly Lock _gate = new();
-    private Task<RuntimeShutdownResult>? _shutdown;
+    private Task<bool>? _completion;
+    private bool _cancelBackground;
+    private bool _backgroundTerminal;
 
     internal string Root { get; } = root;
     internal WorkspaceServices Services { get; } = services;
@@ -83,32 +85,45 @@ internal sealed class WorkspaceRuntime(
 
     internal Task<RuntimeShutdownResult> ShutdownAsync(TimeSpan drainTimeout, TimeSpan cancellationGrace)
     {
+        ValidateTimeout(drainTimeout);
+        ValidateTimeout(cancellationGrace);
+        var elapsed = Stopwatch.StartNew();
+        Task<bool> completion;
         lock (_gate)
         {
-            if (_shutdown is not null) return _shutdown;
-            ValidateTimeout(drainTimeout);
-            ValidateTimeout(cancellationGrace);
-            var elapsed = Stopwatch.StartNew();
-            Task foreground = Services.Operations.StopAsync();
-            // Disposal and maintenance cancellation can run arbitrary synchronous callbacks. Those
-            // belong to actual completion, outside the caller's bounded wait.
-            Task<bool> completion = Task.Run(async () =>
+            if (_completion is null)
             {
-                await foreground.ConfigureAwait(false);
-                if (Maintenance is not null)
-                {
-                    await Maintenance.StopAsync().ConfigureAwait(false);
-                    Maintenance.Dispose();
-                }
-                var background = await Services.BackgroundWork.CompleteAsync(
-                    Remaining(drainTimeout, elapsed), cancellationGrace).ConfigureAwait(false);
-                await background.Completion.ConfigureAwait(false);
-                try { await resources.DisposeAsync(published: true).ConfigureAwait(false); }
-                finally { WorkspaceRuntimeFactory.Retire(this); }
-                return background.Completed;
-            });
-            return _shutdown = ObserveAsync(completion, Remaining(drainTimeout, elapsed), cancellationGrace);
+                Task foreground = Services.Operations.StopAsync();
+                // Synchronous disposal and cancellation callbacks belong to actual cleanup,
+                // outside every caller's independent observation budget.
+                _completion = Task.Run(() => CompleteAsync(foreground));
+            }
+            completion = _completion;
         }
+        return ObserveAsync(completion, Remaining(drainTimeout, elapsed), cancellationGrace);
+    }
+
+    private async Task<bool> CompleteAsync(Task foreground)
+    {
+        await foreground.ConfigureAwait(false);
+        if (Maintenance is not null)
+        {
+            await Maintenance.StopAsync().ConfigureAwait(false);
+            Maintenance.Dispose();
+        }
+
+        Task<BackgroundShutdownResult> terminal;
+        lock (_gate)
+        {
+            terminal = Services.BackgroundWork.CompleteAsync(Timeout.InfiniteTimeSpan, TimeSpan.Zero);
+            _backgroundTerminal = true;
+            if (_cancelBackground) Services.BackgroundWork.RequestTerminalCancellation();
+        }
+        var background = await terminal.ConfigureAwait(false);
+        await background.Completion.ConfigureAwait(false);
+        try { await resources.DisposeAsync(published: true).ConfigureAwait(false); }
+        finally { WorkspaceRuntimeFactory.Retire(this); }
+        return background.Completed;
     }
 
     private static void ValidateTimeout(TimeSpan timeout)
@@ -121,7 +136,7 @@ internal sealed class WorkspaceRuntime(
     private static TimeSpan Remaining(TimeSpan budget, Stopwatch elapsed) =>
         budget == Timeout.InfiniteTimeSpan ? budget : TimeSpan.FromTicks(Math.Max(0L, (budget - elapsed.Elapsed).Ticks));
 
-    private static async Task<RuntimeShutdownResult> ObserveAsync(Task<bool> completion, TimeSpan timeout, TimeSpan grace)
+    private async Task<RuntimeShutdownResult> ObserveAsync(Task<bool> completion, TimeSpan timeout, TimeSpan grace)
     {
         try
         {
@@ -130,6 +145,11 @@ internal sealed class WorkspaceRuntime(
         }
         catch (TimeoutException) when (!completion.IsFaulted) { }
 
+        lock (_gate)
+        {
+            _cancelBackground = true;
+            if (_backgroundTerminal) Services.BackgroundWork.RequestTerminalCancellation();
+        }
         try { await completion.WaitAsync(grace).ConfigureAwait(false); }
         catch (TimeoutException) when (!completion.IsFaulted) { }
         return new(false, completion);

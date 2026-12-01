@@ -170,6 +170,16 @@ internal sealed class BackgroundWorkGroup
             return _terminalRequest ??= ObserveTerminalAsync(Task.Run(DrainToCompletionAsync), timeout, cancellationGrace);
     }
 
+    /// <summary>A later observer reached its deadline. Only an active terminal drain can be cancelled.</summary>
+    internal void RequestTerminalCancellation()
+    {
+        lock (_gate)
+        {
+            if (_terminalRequest is not null && !_terminalQuiescent)
+                _terminalCancellation ??= _shutdown.CancelAsync();
+        }
+    }
+
     private async Task<BackgroundShutdownResult> ObserveTerminalAsync(Task completion, TimeSpan timeout, TimeSpan grace)
     {
         try

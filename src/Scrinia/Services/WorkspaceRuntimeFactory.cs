@@ -124,10 +124,13 @@ internal static class WorkspaceRuntimeFactory
         builder.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Trace)
             .SetMinimumLevel(LogLevel.Warning));
 
-    private static void ValidateRoot(string root, IMemoryStore store)
+    internal static readonly StringComparison RootComparison =
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    internal static void ValidateRoot(string root, IMemoryStore store)
     {
         if (!string.Equals(WorkspaceAdmission.CanonicalRoot(root), WorkspaceAdmission.CanonicalRoot(store.WorkspaceRoot),
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                RootComparison))
             throw new ArgumentException("The store must belong to the requested workspace.", nameof(store));
     }
 }

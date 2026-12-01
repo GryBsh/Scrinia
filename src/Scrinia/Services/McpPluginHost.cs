@@ -30,7 +30,8 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
         Task<string?> CallToolAsync(string tool, IReadOnlyDictionary<string, object?> arguments, CancellationToken ct);
     }
 
-    private sealed class McpClientToolCaller(McpClient client) : IPluginToolCaller
+    private sealed class Connection(Func<string, IReadOnlyDictionary<string, object?>, CancellationToken, Task<string?>> invoke)
+        : IPluginToolCaller
     {
         private readonly WorkspaceOperationGate _calls = new();
         internal Task StopAsync() => _calls.StopAsync();
@@ -39,10 +40,16 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
             string tool, IReadOnlyDictionary<string, object?> arguments, CancellationToken ct)
         {
             using var call = _calls.Enter(ct);
-            var result = await client.CallToolAsync(tool, arguments, cancellationToken: call.CancellationToken);
-            if (result.IsError == true)
-                throw new InvalidOperationException($"Plugin tool '{tool}' reported an MCP error.");
-            return GetTextContent(result);
+            try
+            {
+                return await invoke(tool, arguments, call.CancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException error) when (!ct.IsCancellationRequested && call.CancellationToken.IsCancellationRequested)
+            {
+                // Reconnect retired this transport. The owning operation is still live and
+                // follows the ordinary single-retry path against the negotiated replacement.
+                throw new IOException("The plugin connection was replaced.", error);
+            }
         }
     }
 
@@ -50,6 +57,7 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
     private readonly SemaphoreSlim _connectionChanges = new(1, 1);
     private readonly Lock _disposalGate = new();
     private Task? _disposal;
+    private readonly Func<IPluginToolCaller>? _reconnectForTest;
     private McpClient? _client;
     private IPluginToolCaller? _toolCaller;
     private string _exePath = "";
@@ -69,9 +77,11 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
     public McpPluginHost() { }
 
     /// <summary>Test-only: supply a tool caller and capability set directly, skipping StartAsync.</summary>
-    internal McpPluginHost(IPluginToolCaller toolCaller, IEnumerable<string> toolNames)
+    internal McpPluginHost(IPluginToolCaller toolCaller, IEnumerable<string> toolNames,
+        Func<IPluginToolCaller>? reconnectForTest = null)
     {
-        _toolCaller = toolCaller;
+        _reconnectForTest = reconnectForTest;
+        _toolCaller = reconnectForTest is null ? toolCaller : new Connection(toolCaller.CallToolAsync);
         var names = new HashSet<string>(toolNames, StringComparer.OrdinalIgnoreCase);
         _hasSearch = names.Contains("search");
         _hasRemove = names.Contains("remove");
@@ -218,6 +228,11 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
 
     private async Task ConnectAsync(CancellationToken ct)
     {
+        if (_reconnectForTest is not null)
+        {
+            _toolCaller = new Connection(_reconnectForTest().CallToolAsync);
+            return;
+        }
         var transport = new StdioClientTransport(new StdioClientTransportOptions
         {
             Command = _exePath,
@@ -229,8 +244,15 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
             ShutdownTimeout = TimeSpan.FromSeconds(3),
         });
 
-        _client = await McpClient.CreateAsync(transport, cancellationToken: ct);
-        _toolCaller = new McpClientToolCaller(_client);
+        var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
+        _client = client;
+        _toolCaller = new Connection(async (tool, arguments, token) =>
+        {
+            var result = await client.CallToolAsync(tool, arguments, cancellationToken: token).ConfigureAwait(false);
+            if (result.IsError == true)
+                throw new InvalidOperationException($"Plugin tool '{tool}' reported an MCP error.");
+            return GetTextContent(result);
+        });
 
         // Discover capabilities
         var tools = await _client.ListToolsAsync(cancellationToken: ct);
@@ -521,11 +543,13 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
 
     private async Task CloseClientAsync()
     {
+        if (_toolCaller is Connection connection)
+        {
+            await connection.StopAsync().ConfigureAwait(false);
+            _toolCaller = null;
+        }
         if (_client is not { } client) return;
         _client = null;
-        if (_toolCaller is McpClientToolCaller caller)
-            await caller.StopAsync().ConfigureAwait(false);
-        _toolCaller = null;
         try { await client.DisposeAsync().ConfigureAwait(false); }
         catch (Exception ex)
         {

@@ -85,6 +85,72 @@ public class McpPluginHostTests
         Assert.Equal(0, caller.Disposals);
     }
 
+    [Fact]
+    public async Task ConnectionRetirement_RetriesPendingCallWithoutCancellingItsOperation()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int initialCalls = 0;
+        var original = new DelegateCaller(async (tool, ct) =>
+        {
+            if (Interlocked.Increment(ref initialCalls) == 1)
+            {
+                started.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+            throw new IOException("connection failed");
+        });
+        int retries = 0;
+        var replacement = new DelegateCaller((tool, ct) =>
+        {
+            if (tool == "status") return Task.FromResult<string?>(
+                """{"protocolVersion":1,"capabilities":["status","search","index","remove"],"providerAvailable":true,"dimensions":2,"vectorStoreSignature":"v1"}""");
+            Interlocked.Increment(ref retries);
+            return Task.FromResult<string?>("""{"ok":true}""");
+        });
+        await using var host = new McpPluginHost(original, ["status", "index"], () => replacement);
+        var store = new Scrinia.TestDoubles.FakeMemoryStore();
+        using var caller = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var pending = host.IndexAsync(Scrinia.Core.Models.MemoryAddress.Parse("/pending"), ["a"], store, caller.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var failing = host.IndexAsync(Scrinia.Core.Models.MemoryAddress.Parse("/trigger"), ["b"], store, caller.Token);
+        var outcomes = await Task.WhenAll(failing, pending).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.All(outcomes, outcome => Assert.Equal(Scrinia.Core.Embeddings.EmbeddingIndexOutcome.Indexed, outcome));
+        Assert.False(caller.IsCancellationRequested);
+        Assert.Equal(2, initialCalls);
+        Assert.Equal(2, retries);
+    }
+
+    [Fact]
+    public async Task Connection_CallerCancellationPropagatesWithoutReconnect()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new DelegateCaller(async (_, ct) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return null;
+        });
+        int reconnects = 0;
+        await using var host = new McpPluginHost(transport, ["index"], () =>
+        {
+            reconnects++;
+            return transport;
+        });
+        using var cancellation = new CancellationTokenSource();
+        var pending = host.IndexAsync(Scrinia.Core.Models.MemoryAddress.Parse("/pending"), ["a"],
+            new Scrinia.TestDoubles.FakeMemoryStore(), cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal(0, reconnects);
+    }
+
+    private sealed class DelegateCaller(Func<string, CancellationToken, Task<string?>> call) : McpPluginHost.IPluginToolCaller
+    {
+        public Task<string?> CallToolAsync(string tool, IReadOnlyDictionary<string, object?> arguments,
+            CancellationToken ct) => call(tool, ct);
+    }
+
     private sealed class BlockingCaller : McpPluginHost.IPluginToolCaller, IDisposable
     {
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

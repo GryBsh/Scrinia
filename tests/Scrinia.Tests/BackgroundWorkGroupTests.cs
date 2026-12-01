@@ -46,6 +46,48 @@ public sealed class BackgroundWorkGroupTests
     }
 
     [Fact]
+    public async Task LaterTerminalCancellation_AccountsForCallbacksAndIgnoresNonterminalGroups()
+    {
+        var group = new BackgroundWorkGroup();
+        var ready = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callbackStarted = Barrier();
+        var workerExit = Barrier();
+        using var release = new ManualResetEventSlim();
+        group.Fire(async ct =>
+        {
+            ready.SetResult(ct);
+            await workerExit.Task;
+        }, "wait for terminal cancellation");
+        var token = await ready.Task.WaitAsync(Deadline);
+        using var registration = token.Register(() =>
+        {
+            callbackStarted.SetResult();
+            release.Wait(Deadline);
+        });
+        group.RequestTerminalCancellation();
+        Assert.False(token.IsCancellationRequested);
+        var terminal = group.CompleteAsync(Timeout.InfiniteTimeSpan, TimeSpan.Zero);
+        try
+        {
+            group.RequestTerminalCancellation();
+            group.RequestTerminalCancellation();
+            await callbackStarted.Task.WaitAsync(Deadline);
+            workerExit.TrySetResult();
+            Assert.True(SpinWait.SpinUntil(() => group.InFlightCount == 0, Deadline));
+            Assert.False(terminal.IsCompleted);
+        }
+        finally
+        {
+            workerExit.TrySetResult();
+            release.Set();
+        }
+        var result = await terminal.WaitAsync(Deadline);
+        Assert.False(result.Completed);
+        await result.Completion.WaitAsync(Deadline);
+        group.RequestTerminalCancellation();
+    }
+
+    [Fact]
     public async Task TerminalTimeout_RetainsWorkAndEventuallyCompletes()
     {
         var group = new BackgroundWorkGroup();

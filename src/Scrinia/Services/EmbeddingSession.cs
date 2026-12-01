@@ -8,9 +8,11 @@ using Scrinia.Core.Search;
 namespace Scrinia.Services;
 
 /// <summary>One workspace's embedding pipeline. Contributors borrow its provider, client, and vectors.</summary>
-internal sealed class EmbeddingSession(RuntimeResources owned, string directory, ILogger logger, EmbeddingOptions options)
+internal sealed class EmbeddingSession(RuntimeResources owned, string root, ILogger logger, EmbeddingOptions options)
     : IAsyncDisposable
 {
+    internal string Root { get; } = root;
+    private readonly string _directory = Path.Combine(root, ".scrinia", "embeddings");
     private McpPluginHost? _plugin;
     private IEmbeddingProvider? _provider;
 
@@ -42,6 +44,8 @@ internal sealed class EmbeddingSession(RuntimeResources owned, string directory,
         try
         {
             ct.ThrowIfCancellationRequested();
+            root = WorkspaceAdmission.CanonicalRoot(root);
+            if (store is not null) WorkspaceRuntimeFactory.ValidateRoot(root, store);
             ILoggerFactory factory = runtimeLogger ?? overrides?.LoggerFactory?.Value ?? WorkspaceRuntimeFactory.CreateLoggerFactory();
             if (runtimeLogger is null)
             {
@@ -58,7 +62,7 @@ internal sealed class EmbeddingSession(RuntimeResources owned, string directory,
             string? ResolveOnce(string key) =>
                 values.TryGetValue(key, out var value) ? value : values[key] = resolve(key);
             var options = EmbeddingsHost.BuildEmbeddingOptions(ResolveOnce);
-            var session = new EmbeddingSession(owned, Path.Combine(root, ".scrinia", "embeddings"),
+            var session = new EmbeddingSession(owned, root,
                 factory.CreateLogger("Scrinia.Embeddings"), options);
 
             if (overrides?.Provider is { } injected)
@@ -152,7 +156,7 @@ internal sealed class EmbeddingSession(RuntimeResources owned, string directory,
                 : $"[scrinia:info] Built-in embeddings ready (provider={provider.GetType().Name}, dims={provider.Dimensions})");
 
         string signature = ChunkedSignature.Compose(provider.Signature, options.ChunkSize, options.ChunkOverlap);
-        var vectors = new VectorStore(directory, signature);
+        var vectors = new VectorStore(_directory, signature);
         owned.Created(vectors);
         SearchContributor = new CompositeSearchScoreContributor(
             new HybridReranker(provider, vectors, options.SemanticWeight), new PathSegmentScoreContributor());
@@ -162,7 +166,7 @@ internal sealed class EmbeddingSession(RuntimeResources owned, string directory,
         if (store is null) return;
         try
         {
-            var result = await EmbeddingReindexer.ReindexIfStaleAsync(store, provider, directory, logger,
+            var result = await EmbeddingReindexer.ReindexIfStaleAsync(store, provider, _directory, logger,
                 ReportProgress, ct, options).ConfigureAwait(false);
             if (result is not null)
                 Console.Error.WriteLine($"[scrinia:info] Reindex complete: {result.Embedded}/{result.Total} embedded, " +
@@ -177,10 +181,11 @@ internal sealed class EmbeddingSession(RuntimeResources owned, string directory,
     internal async Task<EmbeddingReindexer.Result?> ForceReindexAsync(IMemoryStore store, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        WorkspaceRuntimeFactory.ValidateRoot(Root, store);
         try
         {
             if (_provider is { IsAvailable: true })
-                return await EmbeddingReindexer.ForceReindexAsync(store, _provider, directory, logger,
+                return await EmbeddingReindexer.ForceReindexAsync(store, _provider, _directory, logger,
                     ReportProgress, ct, options).ConfigureAwait(false);
             // A degraded plugin still owns this index and must report its unavailable outcomes.
             if (_plugin is not null)

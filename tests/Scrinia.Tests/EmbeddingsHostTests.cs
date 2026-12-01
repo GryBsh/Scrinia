@@ -1,6 +1,9 @@
 using Scrinia.Commands;
 using Scrinia.Core;
+using Scrinia.Core.Embeddings;
+using Scrinia.Core.Models;
 using Scrinia.Core.Resilience;
+using Scrinia.Services;
 using Scrinia.Core.Search;
 
 namespace Scrinia.Tests;
@@ -13,6 +16,60 @@ namespace Scrinia.Tests;
 [Collection(GlobalWorkspaceConfigCollection.Name)]
 public class EmbeddingsHostTests
 {
+    [Fact]
+    public async Task LegacyReindex_UsesRequestedRootAfterAnotherWorkspaceLoads()
+    {
+        using var a = new TestHelpers.StoreScope();
+        var storeA = Assert.IsType<FileMemoryStore>(MemoryStoreContext.Current);
+        using var b = new TestHelpers.StoreScope();
+        var storeB = Assert.IsType<FileMemoryStore>(MemoryStoreContext.Current);
+        var providerA = new ConstantProvider();
+        var providerB = new ConstantProvider();
+        var priorEntity = EntityGraphScoreContext.Default;
+        try
+        {
+            MemoryStoreContext.Current = storeA;
+            await EmbeddingsHost.LoadPluginsAsync(a.WorkspaceDir, new(providerA, true), default);
+            MemoryStoreContext.Current = storeB;
+            await EmbeddingsHost.LoadPluginsAsync(b.WorkspaceDir, new(providerB, true), default);
+            await storeA.StoreAsync(MemoryWrite.Create(MemoryAddress.Parse("/only-a"), ["record A"], new Dictionary<string, IReadOnlyList<string>>(), []));
+            await storeB.StoreAsync(MemoryWrite.Create(MemoryAddress.Parse("/only-b"), ["record B"], new Dictionary<string, IReadOnlyList<string>>(), []));
+            Assert.Equal(0, providerA.Disposals);
+            MemoryStoreContext.Current = storeA;
+            var first = await EmbeddingsHost.ForceReindexAsync(Path.Combine(a.WorkspaceDir, "."), default);
+            Assert.Equal(1, first?.Embedded);
+            MemoryStoreContext.Current = storeB;
+            var second = await EmbeddingsHost.ForceReindexAsync(b.WorkspaceDir);
+            Assert.Equal(1, second?.Embedded);
+            using var vectorsA = new VectorStore(Path.Combine(a.WorkspaceDir, ".scrinia", "embeddings"), null);
+            using var vectorsB = new VectorStore(Path.Combine(b.WorkspaceDir, ".scrinia", "embeddings"), null);
+            Assert.Equal("only-a", Assert.Single(vectorsA.GetVectors("local")).Name);
+            Assert.Equal("only-b", Assert.Single(vectorsB.GetVectors("local")).Name);
+            await Assert.ThrowsAsync<ArgumentException>(() => EmbeddingsHost.ForceReindexAsync(a.WorkspaceDir));
+            using var unloaded = new FileMemoryStore(Path.Combine(a.WorkspaceDir, "unloaded"));
+            MemoryStoreContext.Current = unloaded;
+            Assert.Null(await EmbeddingsHost.ForceReindexAsync(unloaded.WorkspaceRoot));
+        }
+        finally
+        {
+            await EmbeddingsHost.CloseLegacySessionsAsync();
+            EntityGraphScoreContext.Default = priorEntity;
+        }
+        Assert.Equal(1, providerA.Disposals);
+        Assert.Equal(1, providerB.Disposals);
+    }
+
+    private sealed class ConstantProvider : IEmbeddingProvider
+    {
+        public bool IsAvailable => true;
+        public int Dimensions => 2;
+        public string Signature => "test:constant";
+        public Task<float[]?> EmbedAsync(string text, CancellationToken ct = default) =>
+            Task.FromResult<float[]?>([1f, 0f]);
+        public int Disposals { get; private set; }
+        public void Dispose() => Disposals++;
+    }
+
     [Fact]
     public async Task LegacyLoader_RegistersBreakerAndCanInitializeWithoutConfiguredStore()
     {

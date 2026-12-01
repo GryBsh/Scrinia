@@ -169,6 +169,55 @@ public sealed class WorkspaceRuntimeTests : IDisposable
         Assert.Empty(Directory.GetFileSystemEntries(_root));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LaterShutdown_UsesItsOwnDeadlineAndSharesActualCleanup(bool foregroundStillActive)
+    {
+        var provider = new Provider();
+        var runtime = await WorkspaceRuntimeFactory.OpenAsync(_root, new(), new(Provider: new(provider, true)));
+        using var lease = runtime.Services.Operations.Enter(default);
+        var worker = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runtime.Services.BackgroundWork.Fire(async ct =>
+        {
+            using var registration = ct.Register(() => cancelled.TrySetResult());
+            worker.SetResult(ct);
+            await release.Task;
+        }, "retained until second caller's deadline");
+        var token = await worker.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var backgroundStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var participant = runtime.Services.BackgroundWork.Register(new Flush(() => backgroundStarted.TrySetResult()));
+        var first = runtime.ShutdownAsync(Timeout.InfiniteTimeSpan, TimeSpan.Zero);
+        try
+        {
+            if (!foregroundStillActive)
+            {
+                lease.Dispose();
+                await backgroundStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            var second = await runtime.ShutdownAsync(TimeSpan.Zero, TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(second.Completed);
+            Assert.False(first.IsCompleted);
+            Assert.Equal(0, provider.Disposals);
+            if (foregroundStillActive) Assert.False(token.IsCancellationRequested);
+            lease.Dispose();
+            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(second.Completion.IsCompleted);
+            release.SetResult();
+            var settled = await first.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Same(second.Completion, settled.Completion);
+            Assert.Equal(1, provider.Disposals);
+        }
+        finally
+        {
+            lease.Dispose();
+            release.TrySetResult();
+            await first.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Fact]
     public async Task ShutdownTimeout_RetainsDependenciesUntilCompletion()
     {
