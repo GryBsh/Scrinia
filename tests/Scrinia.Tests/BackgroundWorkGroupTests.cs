@@ -208,6 +208,122 @@ public sealed class BackgroundWorkGroupTests
     }
 
     [Fact]
+    public async Task TerminalCancellation_SettlesParticipantThatRetainsPendingData()
+    {
+        var group = new BackgroundWorkGroup();
+        var firstStarted = Barrier();
+        var release = Barrier();
+        var retried = Barrier();
+        int attempts = 0;
+        var participant = new Participant(async ct =>
+        {
+            if (Interlocked.Increment(ref attempts) > 1)
+                retried.TrySetResult();
+
+            firstStarted.TrySetResult();
+            await release.Task;
+            ct.ThrowIfCancellationRequested();
+        }, hasPendingWork: true);
+        using var registration = group.Register(participant);
+        try
+        {
+            var result = await group.CompleteAsync(TimeSpan.Zero, TimeSpan.Zero).WaitAsync(Deadline);
+            await firstStarted.Task.WaitAsync(Deadline);
+            Assert.False(result.Completed);
+            Assert.False(result.Completion.IsCompleted);
+            release.SetResult();
+
+            Task settled = await Task.WhenAny(result.Completion, retried.Task).WaitAsync(Deadline);
+            Assert.Same(result.Completion, settled);
+            await result.Completion;
+            Assert.True(participant.HasPendingWork);
+            Assert.Equal(1, Volatile.Read(ref attempts));
+            Assert.Equal(0, group.InFlightCount);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task TerminalCancellation_ReportsThrowingCallbackAndSettlesWorkersWithinGrace()
+    {
+        var group = new BackgroundWorkGroup();
+        var captured = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workerStarted = Barrier();
+        var workerExited = Barrier();
+        const string sentinel = "terminal cancellation callback sentinel";
+        group.Fire(ct =>
+        {
+            ct.Register(() => throw new InvalidOperationException(sentinel));
+            captured.SetResult(ct);
+            return Task.CompletedTask;
+        }, "register throwing callback");
+        group.Fire(async ct =>
+        {
+            workerStarted.SetResult();
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            finally { workerExited.SetResult(); }
+        }, "cooperative worker");
+
+        var token = await captured.Task.WaitAsync(Deadline);
+        await workerStarted.Task.WaitAsync(Deadline);
+        var previous = Console.Error;
+        using var capturedErrors = new StringWriter();
+        Console.SetError(capturedErrors);
+        try
+        {
+            var result = await group.CompleteAsync(TimeSpan.Zero, Deadline).WaitAsync(Deadline);
+            Assert.False(result.Completed);
+            Assert.True(result.Completion.IsCompletedSuccessfully);
+            Assert.True(workerExited.Task.IsCompletedSuccessfully);
+            Assert.Throws<ObjectDisposedException>(() => { _ = token.WaitHandle; });
+            Assert.Contains(sentinel, capturedErrors.ToString());
+        }
+        finally
+        {
+            Console.SetError(previous);
+        }
+    }
+
+    [Fact]
+    public async Task TerminalCancellation_TriggeredByOverlappingDrainReportsIncomplete()
+    {
+        var group = new BackgroundWorkGroup();
+        var workerStarted = Barrier();
+        var reusableAdmitted = Barrier();
+        var releaseReusable = Barrier();
+        group.Fire(async ct =>
+        {
+            workerStarted.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }, "shared shutdown generation");
+        await workerStarted.Task.WaitAsync(Deadline);
+        group.DrainGateWaitObservedForTests = _ =>
+        {
+            reusableAdmitted.SetResult();
+            releaseReusable.Task.GetAwaiter().GetResult();
+        };
+        try
+        {
+            var reusable = group.DrainAsync(TimeSpan.Zero);
+            await reusableAdmitted.Task.WaitAsync(Deadline);
+            var terminal = group.CompleteAsync(Deadline, TimeSpan.Zero);
+            releaseReusable.SetResult();
+
+            Assert.False(await reusable.WaitAsync(Deadline));
+            var result = await terminal.WaitAsync(Deadline);
+            Assert.False(result.Completed);
+            Assert.True(result.Completion.IsCompletedSuccessfully);
+        }
+        finally
+        {
+            releaseReusable.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task TerminalDrain_WaitsForFlushStillActiveAfterReusableTimeout()
     {
         var group = new BackgroundWorkGroup();
@@ -278,10 +394,10 @@ public sealed class BackgroundWorkGroupTests
         Assert.False(store.HasDirtyFactCache);
     }
 
-    private sealed class Participant(Func<CancellationToken, Task> flush) : IBackgroundWorkParticipant
+    private sealed class Participant(Func<CancellationToken, Task> flush, bool hasPendingWork = false) : IBackgroundWorkParticipant
     {
         public bool IsDisposed => false;
-        public bool HasPendingWork => false;
+        public bool HasPendingWork => hasPendingWork;
         public Task FlushAsync(CancellationToken ct) => flush(ct);
     }
 }

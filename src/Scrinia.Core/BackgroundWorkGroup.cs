@@ -173,7 +173,9 @@ internal sealed class BackgroundWorkGroup
         try
         {
             await completion.WaitAsync(timeout).ConfigureAwait(false);
-            return new(true, completion);
+            // An overlapping reusable drain can cancel the shared generation first.
+            lock (_gate)
+                return new(_terminalCancellation is null, completion);
         }
         catch (TimeoutException) when (!completion.IsFaulted)
         {
@@ -204,6 +206,11 @@ internal sealed class BackgroundWorkGroup
             {
                 if (cancellation is not null)
                     await cancellation.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(
+                    $"[scrinia:warn] Background work cancellation callback failed: {ex.GetType().Name}: {ex.Message}");
             }
             finally
             {
@@ -338,14 +345,15 @@ internal sealed class BackgroundWorkGroup
         lock (_gate)
         {
             if (_terminalQuiescent) return true;
+            bool retryPending = !terminal || !_shutdown.IsCancellationRequested;
             registrations = _participants
                 .Where(registration => (!terminal || registration.ActiveFlushes == 0)
                     && !registration.IsDisposed
                     && registration.TryGetParticipant(out var participant)
                     && !participant.IsDisposed)
                 .Where(registration => !completed.Contains(registration)
-                    || registration.TryGetParticipant(out var participant)
-                    && participant.HasPendingWork)
+                    || retryPending && registration.TryGetParticipant(out var participant)
+                        && participant.HasPendingWork)
                 .Where(scheduled.Add)
                 .ToArray();
             foreach (var registration in registrations)
@@ -367,7 +375,7 @@ internal sealed class BackgroundWorkGroup
         }
 
         foreach (var registration in registrations)
-            StartParticipantFlush(registration, scheduled, completed, shutdownToken);
+            StartParticipantFlush(registration, scheduled, completed, terminal, shutdownToken);
 
         return false;
     }
@@ -400,6 +408,7 @@ internal sealed class BackgroundWorkGroup
         Registration registration,
         HashSet<Registration> scheduled,
         HashSet<Registration> completed,
+        bool terminal,
         CancellationToken shutdownToken)
     {
         StartWork(ct => registration.TryGetParticipant(out var participant) && !participant.IsDisposed
@@ -407,11 +416,11 @@ internal sealed class BackgroundWorkGroup
                 : Task.CompletedTask,
             "participant flush", shutdownToken, () =>
             {
-                // Under _gate, before dropping the in-flight count. Newly queued work must
-                // make this participant eligible for the next pass of the same drain.
+                // A terminal pass records each attempt. It may retry pending writes while its
+                // token is live. Cancellation leaves dirty data with the participant.
                 registration.ActiveFlushes--;
                 scheduled.Remove(registration);
-                if (registration.TryGetParticipant(out var participant) && !participant.HasPendingWork)
+                if (terminal || registration.TryGetParticipant(out var participant) && !participant.HasPendingWork)
                     completed.Add(registration);
             });
     }
