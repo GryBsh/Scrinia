@@ -76,12 +76,7 @@ internal static class WorkspaceSetup
     internal static string? GetConfigValue(string key) => GetConfigValue(key, null);
 
     internal static string? GetConfigValue(string key, string? defaultValue)
-    {
-        if (key == "Scrinia:Shared:Enabled")
-            return WorkspaceConfig.GetValue(Root, key) ?? defaultValue;
-
-        return GetEnvironmentValue(key) ?? WorkspaceConfig.GetValue(Root, key) ?? defaultValue;
-    }
+        => WorkspaceRuntimeFactory.GetConfigValue(static () => Root, key, defaultValue);
 
     internal static string? GetEnvironmentValue(string key)
     {

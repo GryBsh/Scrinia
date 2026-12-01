@@ -127,7 +127,7 @@ public static class EmbeddingReindexer
     {
         options ??= new EmbeddingOptions();
         string expectedSignature = ChunkedSignature.Compose(provider.Signature, options.ChunkSize, options.ChunkOverlap);
-        var vectorStore = new VectorStore(embeddingsDir, expectedSignature);
+        using var vectorStore = new VectorStore(embeddingsDir, expectedSignature);
         return await ReindexAsync(store, provider, vectorStore, logger, progress, ct, options);
     }
 
@@ -214,7 +214,7 @@ public static class EmbeddingReindexer
         options ??= new EmbeddingOptions();
         string expectedSignature = ChunkedSignature.Compose(provider.Signature, options.ChunkSize, options.ChunkOverlap);
 
-        var probeStore = new VectorStore(embeddingsDir, expectedSignature);
+        using var probeStore = new VectorStore(embeddingsDir, expectedSignature);
         var stale = ProbeStaleScopes(probeStore, store, logger);
         if (stale.Count == 0)
             return null;

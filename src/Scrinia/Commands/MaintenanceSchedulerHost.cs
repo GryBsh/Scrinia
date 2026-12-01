@@ -35,12 +35,14 @@ internal static class MaintenanceSchedulerHost
             return null;
         FileMemoryStore store = MemoryStoreContext.Current as FileMemoryStore
             ?? (FileMemoryStore)MemoryStoreContext.Default!;
-        var scheduler = new MaintenanceScheduler(
-            store, CoreWorkspaceConfig.Load(workspaceRoot));
+        var scheduler = Create(workspaceRoot, store, BackgroundWork.LegacyGroup);
         _maintenanceScheduler = scheduler;
         scheduler.TrySchedule();
         return scheduler;
     }
+
+    internal static MaintenanceScheduler Create(string workspaceRoot, FileMemoryStore store, BackgroundWorkGroup group) =>
+        new(store, CoreWorkspaceConfig.Load(workspaceRoot), group);
 
     /// <summary>
     /// Stops the active background adapter inner-first (close admission,

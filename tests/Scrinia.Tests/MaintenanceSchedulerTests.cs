@@ -20,6 +20,27 @@ public sealed class MaintenanceSchedulerTests
         new(0, 0, 0, true, false, false, false, false, false, false,
             null, Array.Empty<MaintenanceScopeResult>(), Array.Empty<string>(), null);
 
+    [Fact]
+    public async Task Scheduler_SubmitsToItsWorkspaceGroup()
+    {
+        using var scope = new TestHelpers.StoreScope();
+        using var store = new FileMemoryStore(scope.WorkspaceDir);
+        var group = new BackgroundWorkGroup();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var scheduler = new MaintenanceScheduler(store, DefaultConfig(), group, async (_, ct) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return EmptyCompletedResult();
+        });
+        Assert.True(scheduler.TrySchedule());
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, group.InFlightCount);
+        await scheduler.StopAsync();
+        var shutdown = await group.CompleteAsync(TimeSpan.FromSeconds(5), TimeSpan.Zero);
+        Assert.True(shutdown.Completed);
+    }
+
     private static string WellFormedToken()
     {
         byte[] payload = System.Security.Cryptography.RandomNumberGenerator.GetBytes(160);

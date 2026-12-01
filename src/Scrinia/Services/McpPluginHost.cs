@@ -32,16 +32,24 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
 
     private sealed class McpClientToolCaller(McpClient client) : IPluginToolCaller
     {
+        private readonly WorkspaceOperationGate _calls = new();
+        internal Task StopAsync() => _calls.StopAsync();
+
         public async Task<string?> CallToolAsync(
             string tool, IReadOnlyDictionary<string, object?> arguments, CancellationToken ct)
         {
-            var result = await client.CallToolAsync(tool, arguments, cancellationToken: ct);
+            using var call = _calls.Enter(ct);
+            var result = await client.CallToolAsync(tool, arguments, cancellationToken: call.CancellationToken);
             if (result.IsError == true)
                 throw new InvalidOperationException($"Plugin tool '{tool}' reported an MCP error.");
             return GetTextContent(result);
         }
     }
 
+    private readonly WorkspaceOperationGate _operations = new();
+    private readonly SemaphoreSlim _connectionChanges = new(1, 1);
+    private readonly Lock _disposalGate = new();
+    private Task? _disposal;
     private McpClient? _client;
     private IPluginToolCaller? _toolCaller;
     private string _exePath = "";
@@ -80,7 +88,7 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
         MemoryAddress address, string[] content, IPluginStore store, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (_degraded || !_isAvailable || !_hasIndex || _toolCaller is null)
+        if (_degraded || !_isAvailable || !_hasIndex)
             return EmbeddingIndexOutcome.Unavailable;
 
         var (scope, name) = store.ResolveAddress(address);
@@ -96,17 +104,33 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
     public async Task StartAsync(string exePath, string dataDir, string modelsDir,
         Func<string, string?> getConfig, CancellationToken ct)
     {
-        _exePath = exePath;
-        _arguments = BuildArguments(dataDir, modelsDir, getConfig);
-        _environment = BuildSecretEnvironment(getConfig);
-        await ConnectAsync(ct);
-
-        await NegotiateStatusAsync(ct);
-        if (ProtocolFailureCode is not null && _client is not null)
+        using var operation = _operations.Enter(ct);
+        ct = operation.CancellationToken;
+        await _connectionChanges.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            await _client.DisposeAsync();
-            _client = null;
-            _toolCaller = null;
+            _exePath = exePath;
+            _arguments = BuildArguments(dataDir, modelsDir, getConfig);
+            _environment = BuildSecretEnvironment(getConfig);
+            await CloseClientAsync().ConfigureAwait(false);
+            await OpenNegotiatedClientAsync(ct).ConfigureAwait(false);
+        }
+        finally { _connectionChanges.Release(); }
+    }
+
+    private async Task OpenNegotiatedClientAsync(CancellationToken ct)
+    {
+        try
+        {
+            await ConnectAsync(ct).ConfigureAwait(false);
+            await NegotiateStatusAsync(ct).ConfigureAwait(false);
+            if (ProtocolFailureCode is not null) await CloseClientAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // A client can exist before listing tools or status negotiation finishes.
+            await CloseClientAsync().ConfigureAwait(false);
+            throw;
         }
     }
 
@@ -318,67 +342,73 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
     private async Task<string?> CallToolWithRetryAsync(
         string toolName, Dictionary<string, object?> arguments, CancellationToken ct)
     {
-        if (_degraded || _toolCaller is null) return null;
+        using var operation = _operations.Enter(ct);
+        ct = operation.CancellationToken;
+        IPluginToolCaller? caller = await GetCallerAsync(ct).ConfigureAwait(false);
+        if (_degraded) return null;
 
-        try
+        if (caller is not null)
         {
-            var text = await _toolCaller.CallToolAsync(toolName, arguments, ct);
-            ThrowIfPluginReportedFailure(text, toolName);
-            _failCount = 0; // success → reset counter
-            return text;
-        }
-        catch (OperationCanceledException)
-        {
-            throw; // propagate cancellation
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine(FormatPluginWarning($"Plugin call '{toolName}' failed", ex));
-
-            // Try reconnect + retry once
-            if (!await TryReconnectAsync(ct)) return null;
-
             try
             {
-                var text = await _toolCaller!.CallToolAsync(toolName, arguments, ct);
+                string? text = await caller.CallToolAsync(toolName, arguments, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
                 ThrowIfPluginReportedFailure(text, toolName);
-                _failCount = 0;
+                Interlocked.Exchange(ref _failCount, 0);
                 return text;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
             {
-                throw;
-            }
-            catch
-            {
-                return null;
+                Console.Error.WriteLine(FormatPluginWarning($"Plugin call '{toolName}' failed", ex));
             }
         }
-    }
 
-    private async Task<bool> TryReconnectAsync(CancellationToken ct)
-    {
-        _failCount++;
-        if (_failCount > MaxRestarts)
-        {
-            _degraded = true;
-            Console.Error.WriteLine(
-                $"[scrinia:warn] Embeddings plugin failed {MaxRestarts} times — " +
-                "degrading to BM25-only search for this session.");
-            return false;
-        }
-
-        Console.Error.WriteLine(
-            $"[scrinia:info] Reconnecting embeddings plugin (attempt {_failCount}/{MaxRestarts})...");
-
+        if (!await TryReconnectAsync(caller, ct).ConfigureAwait(false)) return null;
+        caller = await GetCallerAsync(ct).ConfigureAwait(false);
+        if (caller is null) return null;
         try
         {
-            if (_client is not null)
-                await _client.DisposeAsync();
-            await ConnectAsync(ct);
-            await NegotiateStatusAsync(ct);
-            if (ProtocolFailureCode is not null) return false;
-            return true;
+            string? text = await caller.CallToolAsync(toolName, arguments, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            ThrowIfPluginReportedFailure(text, toolName);
+            Interlocked.Exchange(ref _failCount, 0);
+            return text;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return null; }
+    }
+
+    // Healthy calls multiplex over the client. A reconnect publishes only a negotiated
+    // replacement, after retiring the old client's outstanding calls.
+    private async Task<IPluginToolCaller?> GetCallerAsync(CancellationToken ct)
+    {
+        await _connectionChanges.WaitAsync(ct).ConfigureAwait(false);
+        try { return _toolCaller; }
+        finally { _connectionChanges.Release(); }
+    }
+
+    private async Task<bool> TryReconnectAsync(IPluginToolCaller? failedCaller, CancellationToken ct)
+    {
+        await _connectionChanges.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_degraded) return false;
+            if (_toolCaller is not null && !ReferenceEquals(_toolCaller, failedCaller))
+                return true;
+            int attempt = Interlocked.Increment(ref _failCount);
+            if (attempt > MaxRestarts)
+            {
+                _degraded = true;
+                Console.Error.WriteLine($"[scrinia:warn] Embeddings plugin failed {MaxRestarts} times — " +
+                    "degrading to BM25-only search for this session.");
+                return false;
+            }
+
+            Console.Error.WriteLine($"[scrinia:info] Reconnecting embeddings plugin (attempt {attempt}/{MaxRestarts})...");
+            await CloseClientAsync().ConfigureAwait(false);
+            await OpenNegotiatedClientAsync(ct).ConfigureAwait(false);
+            return ProtocolFailureCode is null;
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -386,6 +416,7 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
             Console.Error.WriteLine(FormatPluginWarning("Plugin reconnect failed", ex));
             return false;
         }
+        finally { _connectionChanges.Release(); }
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
@@ -474,17 +505,28 @@ internal sealed class McpPluginHost : ISearchScoreContributor, IMemoryEventSink,
 
     // ── Disposal ─────────────────────────────────────────────────────────
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_client is null) return;
+        lock (_disposalGate) return new(_disposal ??= DisposeCoreAsync());
+    }
 
-        // Disposal talks to the plugin child over stdio. If it already exited (crash, or a
-        // shutdown race where it goes first), that write fails — a broken pipe is not a reason
-        // to fault the caller, which is usually a process-exit path.
-        try
-        {
-            await _client.DisposeAsync();
-        }
+    private async Task DisposeCoreAsync()
+    {
+        await _operations.StopAsync().ConfigureAwait(false);
+        _degraded = true;
+        await CloseClientAsync().ConfigureAwait(false);
+        _toolCaller = null; // Injected callers are borrowed.
+        _connectionChanges.Dispose();
+    }
+
+    private async Task CloseClientAsync()
+    {
+        if (_client is not { } client) return;
+        _client = null;
+        if (_toolCaller is McpClientToolCaller caller)
+            await caller.StopAsync().ConfigureAwait(false);
+        _toolCaller = null;
+        try { await client.DisposeAsync().ConfigureAwait(false); }
         catch (Exception ex)
         {
             Console.Error.WriteLine(FormatPluginWarning("Embeddings plugin did not shut down cleanly", ex));

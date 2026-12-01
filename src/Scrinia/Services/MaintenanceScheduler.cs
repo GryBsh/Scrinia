@@ -27,17 +27,24 @@ internal sealed class MaintenanceScheduler : IDisposable
 
     private readonly FileMemoryStore _store;
     private readonly IWorkspaceConfig _config;
+    private readonly BackgroundWorkGroup _backgroundWork;
     private readonly MaintenanceInvokeAsync _invoke;
     private readonly object _gate = new();
     private bool _admissionClosed;
     private bool _disposed;
+    private Task? _stop;
     private bool _active;
     private CancellationTokenSource? _activeCts;
     private TaskCompletionSource<bool>? _completion;
 
     internal MaintenanceScheduler(
         FileMemoryStore store, IWorkspaceConfig config, MaintenanceInvokeAsync? invoke = null)
+        : this(store, config, BackgroundWork.LegacyGroup, invoke) { }
+
+    internal MaintenanceScheduler(FileMemoryStore store, IWorkspaceConfig config,
+        BackgroundWorkGroup backgroundWork, MaintenanceInvokeAsync? invoke = null)
     {
+        _backgroundWork = backgroundWork ?? throw new ArgumentNullException(nameof(backgroundWork));
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _invoke = invoke ?? InvokeCoreAsync;
@@ -87,8 +94,23 @@ internal sealed class MaintenanceScheduler : IDisposable
             _completion = completion;
         }
 
-        BackgroundWork.Fire(RunOneAsync, "background maintenance");
-        return true;
+        try
+        {
+            _backgroundWork.Fire(RunOneAsync, "background maintenance");
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            lock (_gate)
+            {
+                _admissionClosed = true;
+                _active = false;
+                _activeCts = null;
+            }
+            activeCts.Dispose();
+            completion.TrySetResult(true);
+            return false;
+        }
     }
 
     // Closes admission, cancels the active invocation, and awaits it.
@@ -96,62 +118,31 @@ internal sealed class MaintenanceScheduler : IDisposable
     // background-work drain. Idempotent and never throws.
     internal Task StopAsync()
     {
-        Task? pending;
-        CancellationTokenSource? activeCts;
         lock (_gate)
         {
             _admissionClosed = true;
-            activeCts = _activeCts;
-            pending = _completion?.Task;
+            return _stop ??= StopOneAsync(_activeCts, _completion?.Task ?? Task.CompletedTask);
         }
+    }
 
+    private static async Task StopOneAsync(CancellationTokenSource? source, Task pending)
+    {
         try
         {
-            activeCts?.Cancel();
+            if (source is not null) await source.CancelAsync().ConfigureAwait(false);
         }
-        catch (ObjectDisposedException)
+        catch (ObjectDisposedException) { } // The invocation completed concurrently.
+        catch (AggregateException error)
         {
+            Console.Error.WriteLine($"[scrinia:warn] Maintenance cancellation callback failed: {error.GetType().Name}");
         }
-
-        return pending ?? Task.CompletedTask;
+        await pending.ConfigureAwait(false);
     }
 
     public void Dispose()
     {
-        Task pending;
-        CancellationTokenSource? activeCts;
-        lock (_gate)
-        {
-            if (_disposed)
-                return;
-            _disposed = true;
-            _admissionClosed = true;
-            activeCts = _activeCts;
-            pending = _completion?.Task ?? Task.CompletedTask;
-        }
-
-        try
-        {
-            activeCts?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-
-        // The active invocation runs on the thread pool via
-        // BackgroundWork.Fire, never on this thread, so blocking here cannot
-        // deadlock the work being awaited. This gives Dispose the same
-        // close-cancel-await ordering as StopAsync.
-        pending.GetAwaiter().GetResult();
-
-        lock (_gate)
-        {
-            if (ReferenceEquals(_activeCts, activeCts))
-            {
-                activeCts?.Dispose();
-                _activeCts = null;
-            }
-        }
+        lock (_gate) _disposed = true;
+        StopAsync().GetAwaiter().GetResult();
     }
 
     private async Task RunOneAsync(CancellationToken drainToken)

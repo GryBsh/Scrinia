@@ -64,6 +64,45 @@ public class McpPluginHostTests
     }
 
     [Fact]
+    public async Task Disposal_SettlesActiveCallAndKeepsInjectedCallerBorrowed()
+    {
+        var caller = new BlockingCaller();
+        var host = new McpPluginHost(caller, ["index"]);
+        var index = host.IndexAsync(Scrinia.Core.Models.MemoryAddress.Parse("/note"), ["one"],
+            new Scrinia.TestDoubles.FakeMemoryStore(), default);
+        await caller.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task closing = host.DisposeAsync().AsTask();
+        try
+        {
+            await caller.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(closing.IsCompleted);
+        }
+        finally { caller.Release.TrySetResult(); }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => index);
+        await closing.WaitAsync(TimeSpan.FromSeconds(5));
+        await host.DisposeAsync();
+        Assert.False(host.HasEventSinkCapability);
+        Assert.Equal(0, caller.Disposals);
+    }
+
+    private sealed class BlockingCaller : McpPluginHost.IPluginToolCaller, IDisposable
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Disposals { get; private set; }
+        public async Task<string?> CallToolAsync(string tool, IReadOnlyDictionary<string, object?> arguments, CancellationToken ct)
+        {
+            using var registration = ct.Register(() => Cancelled.TrySetResult());
+            Started.TrySetResult();
+            await Release.Task;
+            ct.ThrowIfCancellationRequested();
+            return """{"ok":true}""";
+        }
+        public void Dispose() => Disposals++;
+    }
+
+    [Fact]
     public void PluginClientJsonContext_DeserializesScores()
     {
         var json = """{"local|mem1":0.95,"local|mem2":0.7}""";

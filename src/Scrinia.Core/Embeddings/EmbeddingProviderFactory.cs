@@ -7,7 +7,13 @@ namespace Scrinia.Core.Embeddings;
 /// <summary>Creates the appropriate <see cref="IEmbeddingProvider"/> from configuration.</summary>
 public static class EmbeddingProviderFactory
 {
-    public static IEmbeddingProvider Create(EmbeddingOptions options, string modelsDir, ILogger logger)
+    public static IEmbeddingProvider Create(EmbeddingOptions options, string modelsDir, ILogger logger) =>
+        Create(options, modelsDir, logger, registerBreaker: true);
+
+    internal static IEmbeddingProvider CreateUnregistered(EmbeddingOptions options, string modelsDir, ILogger logger) =>
+        Create(options, modelsDir, logger, registerBreaker: false);
+
+    private static IEmbeddingProvider Create(EmbeddingOptions options, string modelsDir, ILogger logger, bool registerBreaker)
     {
         try
         {
@@ -15,32 +21,27 @@ public static class EmbeddingProviderFactory
             var cbOptions = new CircuitBreakerOptions(options.CircuitBreakerThreshold, options.CircuitBreakerCooldownSeconds);
 
             var provider = options.Provider.ToLowerInvariant();
-            CircuitBreaker cb;
+            CircuitBreaker CreateBreaker()
+            {
+                var breaker = new CircuitBreaker(cbOptions);
+                if (registerBreaker) CircuitBreakerRegistry.Register($"embedding:{provider}", breaker);
+                return breaker;
+            }
 
             switch (provider)
             {
                 case "model2vec":
                     return CreateModel2Vec(modelsDir, logger);
                 case "ollama":
-                    cb = new CircuitBreaker(cbOptions);
-                    CircuitBreakerRegistry.Register("embedding:ollama", cb);
-                    return new OllamaEmbeddingProvider(options.OllamaBaseUrl, options.OllamaModel, logger, cb, retryOptions);
+                    return new OllamaEmbeddingProvider(options.OllamaBaseUrl, options.OllamaModel, logger, CreateBreaker(), retryOptions);
                 case "openai":
-                    cb = new CircuitBreaker(cbOptions);
-                    CircuitBreakerRegistry.Register("embedding:openai", cb);
-                    return new OpenAiEmbeddingProvider(options.OpenAiApiKey, options.OpenAiModel, options.OpenAiBaseUrl, logger, cb, retryOptions);
+                    return new OpenAiEmbeddingProvider(options.OpenAiApiKey, options.OpenAiModel, options.OpenAiBaseUrl, logger, CreateBreaker(), retryOptions);
                 case "voyageai":
-                    cb = new CircuitBreaker(cbOptions);
-                    CircuitBreakerRegistry.Register("embedding:voyageai", cb);
-                    return new VoyageAiEmbeddingProvider(options.VoyageAiApiKey, options.VoyageAiModel, options.VoyageAiBaseUrl, logger, cb, retryOptions);
+                    return new VoyageAiEmbeddingProvider(options.VoyageAiApiKey, options.VoyageAiModel, options.VoyageAiBaseUrl, logger, CreateBreaker(), retryOptions);
                 case "azure":
-                    cb = new CircuitBreaker(cbOptions);
-                    CircuitBreakerRegistry.Register("embedding:azure", cb);
-                    return new AzureAiEmbeddingProvider(options.AzureEndpoint, options.AzureApiKey, options.AzureDeployment, options.AzureModel, options.AzureApiVersion, options.AzureUseV1, logger, cb, retryOptions);
+                    return new AzureAiEmbeddingProvider(options.AzureEndpoint, options.AzureApiKey, options.AzureDeployment, options.AzureModel, options.AzureApiVersion, options.AzureUseV1, logger, CreateBreaker(), retryOptions);
                 case "google":
-                    cb = new CircuitBreaker(cbOptions);
-                    CircuitBreakerRegistry.Register("embedding:google", cb);
-                    return new GoogleGeminiEmbeddingProvider(options.GoogleApiKey, options.GoogleModel, options.GoogleBaseUrl, options.GoogleDimensions, logger, cb, retryOptions);
+                    return new GoogleGeminiEmbeddingProvider(options.GoogleApiKey, options.GoogleModel, options.GoogleBaseUrl, options.GoogleDimensions, logger, CreateBreaker(), retryOptions);
                 default:
                     logger.LogWarning("Embedding provider '{Provider}' is not configured — provider name unrecognized, falling back to null", options.Provider);
                     return new NullEmbeddingProvider();
