@@ -268,6 +268,37 @@ public sealed class ModelRelocationTests : IDisposable
     /// workspace-configured plugin name and version, never the executable-relative
     /// <c>AppContext.BaseDirectory/plugins</c> tree the pre-fix discovery scanned.
     /// </summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("MODEL2VEC", true)]
+    [InlineData("none", false)]
+    [InlineData("", false)]
+    [InlineData("unrecognized-private-sentinel", false)]
+    [InlineData("openai", false)]
+    public async Task ProviderSelectionControlsInstalledPluginDiscovery(string? provider, bool discover)
+    {
+        const string name = "scri-plugin-embeddings";
+        string dir = Directory.CreateDirectory(Path.Combine(_home, "plugins", name, "1.2.3", EmbeddingsRuntimeIdentity.CurrentRid)).FullName;
+        File.WriteAllText(Path.Combine(dir, OperatingSystem.IsWindows() ? name + ".exe" : name), "test sentinel");
+        bool consulted = false;
+        string? Resolve(string key)
+        {
+            if (key.Equals("Scrinia:Embeddings:Provider", StringComparison.OrdinalIgnoreCase)) return provider;
+            if (key.Equals("plugins:embeddings", StringComparison.OrdinalIgnoreCase)) { consulted = true; return name; }
+            return key.Equals("plugins:embeddings:version", StringComparison.OrdinalIgnoreCase) ? "1.2.3" : null;
+        }
+        var previous = Console.Error;
+        using var diagnostic = new StringWriter();
+        try
+        {
+            Console.SetError(diagnostic);
+            await using var session = await Services.EmbeddingSession.CreateLegacyAsync(_workspace, null, Resolve, null, default);
+            consulted.Should().Be(discover);
+        }
+        finally { Console.SetError(previous); }
+        diagnostic.ToString().Should().NotContain("unrecognized-private-sentinel");
+    }
+
     [Fact]
     public void ResolveEmbeddingsPluginExe_UsesMandatoryHierarchyUnderScriniaHome()
     {

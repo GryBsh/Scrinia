@@ -86,9 +86,9 @@ internal sealed class EmbeddingSession(RuntimeResources owned, string root, ILog
         bool legacyRegistration, CancellationToken ct)
     {
         string modelsDir = Path.Combine(UserHome.Resolve(), "models");
-        bool explicitHttp = EmbeddingsHost.IsHttpEmbeddingsProvider(options.Provider);
-        PreserveLegacySearchOnFallback = !explicitHttp;
-        string? executable = explicitHttp ? null : EmbeddingsHost.ResolveEmbeddingsPluginExe(resolve);
+        bool localProvider = options.Provider.Equals("model2vec", StringComparison.OrdinalIgnoreCase);
+        PreserveLegacySearchOnFallback = localProvider;
+        string? executable = localProvider ? EmbeddingsHost.ResolveEmbeddingsPluginExe(resolve) : null;
         if (executable is not null)
         {
             Console.Error.WriteLine("[scrinia:info] Embeddings plugin exe detected — skipping built-in Model2Vec.");

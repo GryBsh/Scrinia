@@ -42,14 +42,17 @@ public static class EmbeddingProviderFactory
                     return new AzureAiEmbeddingProvider(options.AzureEndpoint, options.AzureApiKey, options.AzureDeployment, options.AzureModel, options.AzureApiVersion, options.AzureUseV1, logger, CreateBreaker(), retryOptions);
                 case "google":
                     return new GoogleGeminiEmbeddingProvider(options.GoogleApiKey, options.GoogleModel, options.GoogleBaseUrl, options.GoogleDimensions, logger, CreateBreaker(), retryOptions);
+                case "none":
+                case "":
+                    return new NullEmbeddingProvider();
                 default:
-                    logger.LogWarning("Embedding provider '{Provider}' is not configured — provider name unrecognized, falling back to null", options.Provider);
+                    logger.LogWarning("Unrecognized embedding provider. Using lexical search.");
                     return new NullEmbeddingProvider();
             }
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed to create embedding provider '{Provider}', falling back to null", options.Provider);
+            logger.LogWarning("Embedding provider initialization failed ({ErrorType}). Using lexical search.", ex.GetType().Name);
             return new NullEmbeddingProvider();
         }
     }
