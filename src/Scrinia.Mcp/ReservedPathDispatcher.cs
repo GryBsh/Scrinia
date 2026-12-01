@@ -62,7 +62,7 @@ internal sealed class ReservedPathDispatcher
             {
                 ReservedPathKind.Ordinary => null,
                 ReservedPathKind.Skill => await DispatchSkillAsync(operation, Subject(address), request, cancellationToken),
-                ReservedPathKind.Agent => await DispatchAgentAsync(operation, Subject(address), request, cancellationToken),
+                ReservedPathKind.Agent => await DispatchAgentAsync(operation, address, request, cancellationToken),
                 _ => throw new ReservedPathOperationException($"Unsupported reserved path kind for '{address}'."),
             };
         }
@@ -89,6 +89,7 @@ internal sealed class ReservedPathDispatcher
 
     internal static ReservedPathKind Classify(MemoryAddress address)
     {
+        if (RetiredPersonaPolicy.IsPersona(address)) return ReservedPathKind.Agent;
         if (address.Kind != MemoryAddressKind.Persistent)
             return ReservedPathKind.Ordinary;
 
@@ -98,7 +99,6 @@ internal sealed class ReservedPathDispatcher
         return prefix switch
         {
             "skill" => ReservedPathKind.Skill,
-            "agent" => ReservedPathKind.Agent,
             _ => ReservedPathKind.Ordinary,
         };
     }
@@ -139,10 +139,11 @@ internal sealed class ReservedPathDispatcher
 
     private async Task<McpResponse> DispatchAgentAsync(
         ReservedPathOperation operation,
-        string subject,
+        MemoryAddress address,
         ReservedPathRequest request,
         CancellationToken cancellationToken)
     {
+        string subject = Subject(address);
         switch (operation)
         {
             case ReservedPathOperation.Read:
@@ -153,9 +154,11 @@ internal sealed class ReservedPathDispatcher
             case ReservedPathOperation.Search:
                 return _tools.ListAgents();
             case ReservedPathOperation.Write:
-                return await _tools.WriteAgentAsync(subject, request.Content, cancellationToken, request.Description);
             case ReservedPathOperation.Append:
-                return await _tools.AppendAgentAsync(subject, request.Content, cancellationToken, request.CreateIfMissing, request.Description);
+                if (request.Content is not { Length: > 0 })
+                    return ResponseBuilder.Error("A reserved-path write requires non-empty content.", ErrorCodes.InvalidParameter);
+                return ScriniaMcpTools.CheckPersonaAuthoring(
+                    operation == ReservedPathOperation.Write ? "store" : "append", address, cancellationToken)!;
             case ReservedPathOperation.Delete:
                 return await _tools.DeleteAgentAsync(subject, cancellationToken);
             default:

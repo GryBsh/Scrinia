@@ -121,24 +121,23 @@ public sealed class SharedDurableMatrixTests
     }
 
     [Fact]
-    public async Task Agent_rewrite_reads_and_replaces_an_absent_version_sidecar()
+    public async Task Agent_rewrite_preserves_an_absent_version_sidecar()
     {
         using var scope = new TestHelpers.StoreScope();
         var store = TestHelpers.Store;
         var tools = new ScriniaMcpTools();
 
-        (await tools.MemoryRemember("/agent/task6-agent", ["original configuration"], description: "original configuration"))
-            .Should().NotContain("status: error");
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "task6-agent", "original configuration");
         string filePath = Path.Combine(
             PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot), "task6-agent.md");
         string sidecarPath = Path.ChangeExtension(filePath, ".meta.json");
         File.WriteAllText(sidecarPath, "{}");
 
         (await tools.MemoryRemember("/agent/task6-agent", ["rewritten configuration"], description: "rewritten configuration", replace: true))
-            .Should().NotContain("status: error");
+            .Should().Contain(ErrorCodes.ReservedPathOperationForbidden);
 
-        File.ReadAllText(filePath).Should().Be("rewritten configuration");
-        File.ReadAllText(sidecarPath).Should().Contain("\"updatedAt\"");
+        File.ReadAllText(filePath).Should().Be("original configuration");
+        File.ReadAllText(sidecarPath).Should().Be("{}");
     }
 
     private sealed class DurableFixture : IDisposable

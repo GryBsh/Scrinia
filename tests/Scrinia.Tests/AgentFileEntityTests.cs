@@ -23,16 +23,16 @@ public class AgentFileEntityTests
     private static ScriniaMcpTools Tools() => new();
 
     [Fact]
-    public async Task AgentWrite_LandsAtTopLevelAgentDir_NotInTheStore()
+    public async Task AgentWrite_RefusesWithoutCreatingEitherRepresentation()
     {
         using var scope = new TestHelpers.StoreScope();
         var store = TestHelpers.Store;
 
-        await Tools().MemoryRemember(path: "/agent/profile", content: ["you are helpful"], description: "you are helpful");
+        (await Tools().MemoryRemember("/agent/profile", ["you are helpful"], "profile")).Should().Contain(ErrorCodes.ReservedPathOperationForbidden);
 
         string expected = Path.Combine(
             PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot), "profile.md");
-        File.Exists(expected).Should().BeTrue();
+        File.Exists(expected).Should().BeFalse();
 
         Directory.Exists(Path.Combine(store.GetStoreDirForScope("local"), "agent"))
             .Should().BeFalse(because: "the store holds NMP/2 content only");
@@ -43,7 +43,7 @@ public class AgentFileEntityTests
     {
         using var scope = new TestHelpers.StoreScope();
 
-        await Tools().MemoryRemember(path: "/agent/profile", content: ["you are helpful"], description: "you are helpful");
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "profile", "you are helpful");
         string result = await Tools().MemoryRecall(path: "/agent/profile");
 
         result.Should().Contain("you are helpful");
@@ -124,16 +124,7 @@ public class AgentFileEntityTests
         {
             using var importStore = new FileMemoryStore(importRoot);
 
-            IMemoryStore? previous = MemoryStoreContext.Current;
-            MemoryStoreContext.Current = importStore;
-            try
-            {
-                await Tools().MemoryRemember(path: "/agent/profile", content: ["you are helpful"], description: "you are helpful");
-            }
-            finally
-            {
-                MemoryStoreContext.Current = previous;
-            }
+            LegacyPersonaFixture.SeedMarkdown(importRoot, "profile", "you are helpful");
 
             string importAgentDir = PathRouter.ToFileEntityDir("agent", importStore.WorkspaceRoot);
             string importSidecar = Path.Combine(importAgentDir, "profile.meta.json");

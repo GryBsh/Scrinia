@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Scrinia.Core;
 using Scrinia.Core.Configuration;
+using Scrinia.Core.Bundles;
 using Scrinia.Core.Models;
 using Scrinia.Core.Search;
 
@@ -203,6 +204,8 @@ public sealed partial class SharedServer
         catch (SharedAddressException exception) { return Error(exception.Code, member && !aggregate ? baseName : null); }
         catch (SharedOperationException exception)
         { return Error(exception.Code, member && !aggregate ? baseName : null, exception.Mutation); }
+        catch (BundleImportException exception) when (exception.Failure == BundleImportFailure.RecoveryRequired)
+        { return Error("SHARED_BASE_UNAVAILABLE", member && !aggregate ? baseName : null); }
         catch (InvalidMemoryWriteException) { return Error("INVALID_PARAMETER", member && !aggregate ? baseName : null); }
         catch (Exception exception) when (IsExpected(exception))
         { return Error(exception is ArgumentException ? "INVALID_PATH" : "SHARED_BASE_UNAVAILABLE", member && !aggregate ? baseName : null); }
@@ -326,6 +329,7 @@ public sealed partial class SharedServer
         "SHARED_BASE_NOT_GIT_ROOT" => "The shared base root has no valid Git repository marker.",
         "SHARED_TRACKING_POLICY_DRIFT" => "Restore the project-git managed block in this shared base's .scrinia/.gitignore, then call shared_refresh.",
         "SHARED_EPHEMERAL_NOT_SUPPORTED" => "Shared bases accept persistent addresses only.",
+        RetiredPersonaPolicy.ErrorCode => RetiredPersonaPolicy.Message,
         LegacyPersonaInventory.Conflict => LegacyPersonaInventory.Resolution,
         "SHARED_ENTRY_NOT_FOUND" => "The requested shared entry or chunk was not found.",
         "SHARED_ENTITY_NOT_FOUND" => "The requested entity was not found.",

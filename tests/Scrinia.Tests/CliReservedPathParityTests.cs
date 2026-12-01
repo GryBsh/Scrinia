@@ -1,27 +1,27 @@
 using FluentAssertions;
-using Scrinia.Core.Models;
 using Scrinia.Commands;
 using Scrinia.Mcp;
 using Xunit;
 
 namespace Scrinia.Tests;
 
+[Collection(GlobalWorkspaceConfigCollection.Name)]
 public sealed class CliReservedPathParityTests
 {
-    [Fact]
-    public async Task CliAndMcp_ApplyTheSameReservedPathPolicy()
+    [Theory]
+    [InlineData("/skill/control")]
+    [InlineData("/notes/control")]
+    public async Task RealStoreAndAppendAdapters_PreserveOrdinaryAndSkillAuthoring(string path)
     {
         using var scope = new TestHelpers.StoreScope();
-        var dispatcher = new ReservedPathDispatcher(new ScriniaMcpTools());
-        var request = new ReservedPathRequest(null, null, false, false);
-
-        McpResponse? mcp = await dispatcher.DispatchAsync(
-            ReservedPathOperation.Copy, MemoryAddress.Parse("/skill/example"), request, CancellationToken.None);
-        McpResponse? cli = await dispatcher.DispatchAsync(
-            ReservedPathOperation.Copy, MemoryAddress.Parse("/skill/example"), request, CancellationToken.None);
-
-        mcp!.ErrorCode.Should().Be(ErrorCodes.ReservedPathOperationForbidden);
-        cli!.ErrorCode.Should().Be(mcp.ErrorCode);
+        using var provider = EmbeddingsHost.OverrideEmbeddingProviderForTest(null);
+        string file = Path.Combine(scope.WorkspaceDir, "input.txt");
+        File.WriteAllText(file, "initial body");
+        var cli = new ScriniaCommands();
+        (await cli.Store(path, file, scope.WorkspaceDir, json: true)).Should().Be(0);
+        File.WriteAllText(file, "appended body");
+        (await cli.Append(path, file, scope.WorkspaceDir, json: true)).Should().Be(0);
+        (await new ScriniaMcpTools().MemoryRecall(path)).Should().Contain("initial body").And.Contain("appended body");
     }
 
     [Fact]

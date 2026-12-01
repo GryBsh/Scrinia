@@ -13,12 +13,10 @@ public sealed class FileEntityLinkTests : IDisposable
     public void Dispose() => _scope.Dispose();
 
     [Theory]
-    [InlineData("/agent/profile", "/notes/source")]
-    [InlineData("/notes/source", "/agent/profile")]
-    [InlineData("/agent/profile", "/agent/preferences")]
     [InlineData("/skill/custom", "/notes/source")]
-    [InlineData("/agent/profile", "/skill/custom")]
-    [InlineData("/agent/profile", "~scratch")]
+    [InlineData("/notes/source", "/skill/custom")]
+    [InlineData("/skill/custom", "/skill/other")]
+    [InlineData("/skill/custom", "~scratch")]
     public async Task Link_PersistsBothReferencesWithoutChangingBodies(string from, string to)
     {
         (await _tools.MemoryRemember(from, ["source body"], description: "source body")).Should().NotContain("status: error");
@@ -38,7 +36,6 @@ public sealed class FileEntityLinkTests : IDisposable
     }
 
     [Theory]
-    [InlineData("/agent/profile")]
     [InlineData("/skill/custom")]
     public async Task Link_UnionIsIdempotentAndSurvivesContentWrites(string path)
     {
@@ -69,10 +66,13 @@ public sealed class FileEntityLinkTests : IDisposable
     [InlineData("/skill/custom", "/agent/missing")]
     public async Task Link_MissingEndpointLeavesExistingMetadataUntouched(string from, string to)
     {
-        await _tools.MemoryRemember(from, ["existing body"], description: "existing body");
+        if (from.StartsWith("/agent/"))
+            LegacyPersonaFixture.SeedMarkdown(_scope.WorkspaceDir, "profile", "existing body");
+        else
+            await _tools.MemoryRemember(from, ["existing body"], description: "existing body");
         string before = Metadata(from);
 
-        (await _tools.MemoryLink(from, to)).Should().Contain("NOT_FOUND");
+        (await _tools.MemoryLink(from, to)).Should().Contain(ErrorCodes.ReservedPathOperationForbidden);
 
         Metadata(from).Should().Be(before);
     }
@@ -84,50 +84,48 @@ public sealed class FileEntityLinkTests : IDisposable
     public async Task Link_UnwritableFileMetadataRefusesBeforeWritingOtherEndpoint(string malformed)
     {
         await _tools.MemoryRemember("/notes/source", ["source body"], description: "source body");
-        await _tools.MemoryRemember("/agent/profile", ["agent body"], description: "agent body");
-        string metaPath = Path.ChangeExtension(BodyPath("/agent/profile"), ".meta.json");
+        await _tools.MemoryRemember("/skill/custom", ["skill body"], description: "skill body");
+        string metaPath = Path.ChangeExtension(BodyPath("/skill/custom"), ".meta.json");
+        byte[] bodyBefore = File.ReadAllBytes(BodyPath("/skill/custom"));
         File.WriteAllText(metaPath, malformed);
         string before = Metadata("/notes/source");
 
-        string result = await _tools.MemoryLink("/notes/source", "/agent/profile");
+        string result = await _tools.MemoryLink("/notes/source", "/skill/custom");
 
         result.Should().Contain("status: error");
         Metadata("/notes/source").Should().Be(before);
         File.ReadAllText(metaPath).Should().Be(malformed);
-        File.ReadAllText(BodyPath("/agent/profile")).Should().Be("agent body");
+        File.ReadAllBytes(BodyPath("/skill/custom")).Should().Equal(bodyBefore);
     }
 
     [Fact]
     public async Task Link_ConcurrentUpdatesPreserveBothReferences()
     {
-        await _tools.MemoryRemember("/agent/profile", ["profile"], description: "profile");
+        await _tools.MemoryRemember("/skill/custom", ["profile"], description: "profile");
         await _tools.MemoryRemember("/notes/one", ["one"], description: "one");
         await _tools.MemoryRemember("/notes/two", ["two"], description: "two");
 
         string[] results = await Task.WhenAll(
-            Task.Run(() => _tools.MemoryLink("/agent/profile", "/notes/one")),
-            Task.Run(() => _tools.MemoryLink("/agent/profile", "/notes/two")));
+            Task.Run(() => _tools.MemoryLink("/skill/custom", "/notes/one")),
+            Task.Run(() => _tools.MemoryLink("/skill/custom", "/notes/two")));
 
         results.Should().OnlyContain(result => result.Contains("action: linked"));
-        References("/agent/profile").Should().BeEquivalentTo("/notes/one", "/notes/two");
-        References("/notes/one").Should().Contain("/agent/profile");
-        References("/notes/two").Should().Contain("/agent/profile");
+        References("/skill/custom").Should().BeEquivalentTo("/notes/one", "/notes/two");
+        References("/notes/one").Should().Contain("/skill/custom");
+        References("/notes/two").Should().Contain("/skill/custom");
     }
 
     [Fact]
-    public async Task Link_ExistingIndexedAgentRemainsSupported()
+    public async Task Link_ExistingIndexedAgentIsPreserved()
     {
         var store = MemoryStoreContext.Current!;
         await store.StoreAsync(new MemoryWrite(MemoryAddress.Parse("/agent/legacy"),
             ["legacy body"u8.ToArray()], new Dictionary<string, IReadOnlyList<string>>(), []));
         await _tools.MemoryRemember("/notes/source", ["source"], description: "source");
 
-        (await _tools.MemoryLink("/agent/legacy", "/notes/source")).Should().Contain("action: linked");
-
-        var (scope, name) = store.ResolveAddress(MemoryAddress.Parse("/agent/legacy"));
-        store.LoadIndex(scope).Single(entry => entry.Name == name).Attributes!["ref"]
-            .Should().Contain("/notes/source");
-        References("/notes/source").Should().Contain("/agent/legacy");
+        var before = LegacyPersonaFixture.Snapshot(_scope.WorkspaceDir);
+        (await _tools.MemoryLink("/agent/legacy", "/notes/source")).Should().Contain(ErrorCodes.ReservedPathOperationForbidden);
+        LegacyPersonaFixture.Snapshot(_scope.WorkspaceDir).Should().BeEquivalentTo(before);
     }
 
     [Fact]
@@ -143,8 +141,6 @@ public sealed class FileEntityLinkTests : IDisposable
     }
 
     [Theory]
-    [InlineData("/agent/profile", "utf-8")]
-    [InlineData("/agent/profile", "utf-16")]
     [InlineData("/skill/custom", "utf-8")]
     [InlineData("/skill/custom", "utf-16")]
     public async Task Link_AcceptsBomEncodedSidecars(string path, string encodingName)
@@ -162,7 +158,6 @@ public sealed class FileEntityLinkTests : IDisposable
     }
 
     [Theory]
-    [InlineData("/agent/profile")]
     [InlineData("/skill/custom")]
     public async Task Link_SecondEndpointRecoveryRetainsStructuredEvidence(string destination)
     {

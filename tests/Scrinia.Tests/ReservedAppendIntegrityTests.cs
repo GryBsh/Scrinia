@@ -15,7 +15,6 @@ public sealed class ReservedAppendIntegrityTests
     private static readonly bool[] PresenceStates = [false, true];
     [Theory]
     [InlineData("skill", "\n\n")]
-    [InlineData("agent", "\n")]
     public async Task ReservedAppendPreservesCompleteBody(string kind, string separator)
     {
         using var scope = new TestHelpers.StoreScope();
@@ -64,14 +63,13 @@ public sealed class ReservedAppendIntegrityTests
         using var scope = new TestHelpers.StoreScope();
         var result = ResponseParser.Parse(await new ScriniaMcpTools().MemoryAppend("/agent/missing", "suffix"));
         result.Status.Should().Be("error");
-        result.ErrorCode.Should().Be(ErrorCodes.NotFound);
+        result.ErrorCode.Should().Be(ErrorCodes.ReservedPathOperationForbidden);
         File.Exists(Path.Combine(PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir), "missing.md"))
             .Should().BeFalse();
     }
 
     [Theory]
     [InlineData("skill")]
-    [InlineData("agent")]
     public async Task AppendPreservesCuratedAndUnknownMetadata(string kind)
     {
         using var scope = new TestHelpers.StoreScope();
@@ -94,7 +92,6 @@ public sealed class ReservedAppendIntegrityTests
 
     [Theory]
     [InlineData("skill")]
-    [InlineData("agent")]
     public async Task AppendRefusesForwardMetadataBeforePublishingOrArchiving(string kind)
     {
         using var scope = new TestHelpers.StoreScope();
@@ -114,23 +111,16 @@ public sealed class ReservedAppendIntegrityTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AppendPromotesCompleteLegacyAgentBody(bool withBom)
+    public async Task AppendRefusesToPromoteLegacyAgentBody(bool withBom)
     {
         using var scope = new TestHelpers.StoreScope();
         string original = new string('x', 9000) + "LEGACY-TAIL";
         string legacyText = (withBom ? "\uFEFF" : string.Empty) + original;
-        byte[] originalBytes = Encoding.UTF8.GetBytes(legacyText);
-        await TestHelpers.Store.WriteArtifactAsync("legacy", "local:agent", Nmp2ChunkedEncoder.Encode(legacyText));
+        await LegacyPersonaFixture.SeedLegacyAsync(TestHelpers.Store, "legacy", legacyText);
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
         var result = ResponseParser.Parse(await new ScriniaMcpTools().MemoryAppend("/agent/legacy", "suffix"));
-        result.Status.Should().Be("success");
-        File.ReadAllText(Path.Combine(PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir), "legacy.md"))
-            .Should().Be(original + "\nsuffix");
-        File.Exists(TestHelpers.Store.FindArtifactPath("legacy", "local:agent")).Should().BeFalse();
-        string versions = Path.Combine(PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir), "versions");
-        Directory.Exists(versions).Should().BeTrue("the promoted predecessor must be archived");
-        string archivedBody = Directory.GetFiles(versions, "*.md").Should().ContainSingle().Subject;
-        File.ReadAllText(archivedBody).Should().Be(original);
-        File.ReadAllBytes(archivedBody).Should().Equal(originalBytes);
+        result.ErrorCode.Should().Be(ErrorCodes.ReservedPathOperationForbidden);
+        LegacyPersonaFixture.Snapshot(scope.WorkspaceDir).Should().BeEquivalentTo(before);
     }
 
     public static IEnumerable<object[]> PromotedAgentFailureCases =>
@@ -141,11 +131,10 @@ public sealed class ReservedAppendIntegrityTests
 
     [Theory]
     [MemberData(nameof(PromotedAgentFailureCases))]
-    public async Task PromotedAgentAppendFailureRestoresPhysicalStateAndRetainsUsableSource(
+    public async Task LegacyTransactionFailureRestoresPhysicalStateAndRetainsUsableSource(
         int pointValue, bool bodyExists, bool metaExists)
     {
         using var scope = new TestHelpers.StoreScope();
-        var tools = new ScriniaMcpTools();
         string original = new string('x', 9000) + "LEGACY-FAILURE-TAIL";
         await TestHelpers.Store.WriteArtifactAsync("legacy-failure", "local:agent", Nmp2ChunkedEncoder.Encode(original));
         string legacyPath = TestHelpers.Store.FindArtifactPath("legacy-failure", "local:agent");
@@ -161,8 +150,8 @@ public sealed class ReservedAppendIntegrityTests
         new FileEntityTransactionCoordinator(scope.WorkspaceDir).FailOnceAt((FileEntityFaultPoint)pointValue);
         try
         {
-            var failed = ResponseParser.Parse(await tools.MemoryAppend("/agent/legacy-failure", "FAILED-SUFFIX"));
-            failed.Status.Should().Be("error");
+            Func<Task> publish = () => PublishLegacyPair(scope.WorkspaceDir, body, original, "FAILED-SUFFIX");
+            await publish.Should().ThrowAsync<WholeMemoryTransactionException>();
             File.Exists(body).Should().Be(bodyExists);
             File.Exists(meta).Should().Be(metaExists);
             if (bodyExists) File.ReadAllBytes(body).Should().Equal(oldBody);
@@ -174,13 +163,13 @@ public sealed class ReservedAppendIntegrityTests
             string versions = Path.Combine(directory, "versions");
             (Directory.Exists(versions) ? Directory.GetFiles(versions) : []).Should().BeEmpty();
 
-            var retry = ResponseParser.Parse(await tools.MemoryAppend("/agent/legacy-failure", "RETRY-SUFFIX"));
-            retry.Status.Should().Be("success");
+            var retry = await PublishLegacyPair(scope.WorkspaceDir, body, original, "RETRY-SUFFIX");
+            retry.Outcome.Should().Be(bodyExists || metaExists ? WholeMemoryOutcome.Replaced : WholeMemoryOutcome.Created);
             File.ReadAllText(body).Should().Be(original + "\nRETRY-SUFFIX");
             Directory.Exists(versions).Should().BeTrue("the successful retry must archive its predecessor");
             Directory.GetFiles(versions, "*.md").Select(File.ReadAllText)
                 .Should().ContainSingle().Which.Should().Be(original);
-            File.Exists(legacyPath).Should().Be(bodyExists);
+            File.ReadAllBytes(legacyPath).Should().Equal(legacyBytes);
         }
         finally { B0FaultSeam.ClearFaults(); }
     }
@@ -193,7 +182,6 @@ public sealed class ReservedAppendIntegrityTests
     public async Task CommittedAgentRecoveryRetainsPredecessorArchives(bool diskSource, string route)
     {
         using var scope = new TestHelpers.StoreScope();
-        var tools = new ScriniaMcpTools();
         string original = new string('x', 9000) + "COMMITTED-TAIL";
         string directory = PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir);
         Directory.CreateDirectory(directory);
@@ -206,8 +194,8 @@ public sealed class ReservedAppendIntegrityTests
         new FileEntityTransactionCoordinator(scope.WorkspaceDir).FailOnceAt(FileEntityFaultPoint.EvidenceCleanup);
         try
         {
-            var committed = ResponseParser.Parse(await tools.MemoryAppend("/agent/committed-source", "COMMITTED"));
-            committed.Status.Should().Be("success_with_warning");
+            var committed = await PublishLegacyPair(scope.WorkspaceDir, body, original, "COMMITTED");
+            committed.Outcome.Should().Be(WholeMemoryOutcome.SuccessWithWarning);
             string evidence = Directory.GetFiles(directory, ".file-entity-*.recovery").Should().ContainSingle().Subject;
             var journal = RecoveryLegacyTestParser.ParseFileEntity(File.ReadAllBytes(evidence), ".scrinia", evidence, directory);
             var snapshots = (FileEntityRecoveryBody)journal.TypedBody!;
@@ -223,7 +211,7 @@ public sealed class ReservedAppendIntegrityTests
             if (route == "touch")
             {
                 new FileEntityTransactionCoordinator(scope.WorkspaceDir).FailOnceAt(FileEntityFaultPoint.RawBodyRead);
-                Func<Task> touch = () => tools.MemoryAppend("/agent/committed-source", "UNCOMMITTED");
+                Func<Task> touch = () => PublishLegacyPair(scope.WorkspaceDir, body, original, "UNCOMMITTED");
                 await touch.Should().ThrowAsync<IOException>();
             }
             else
@@ -260,7 +248,6 @@ public sealed class ReservedAppendIntegrityTests
     public async Task PreparedAgentRecoveryRestoresPhysicalStateAndRemovesAttemptArchives(bool bodyExists, bool metaExists)
     {
         using var scope = new TestHelpers.StoreScope();
-        var tools = new ScriniaMcpTools();
         string original = new string('x', 9000) + "PREPARED-TAIL";
         await TestHelpers.Store.WriteArtifactAsync("prepared-source", "local:agent", Nmp2ChunkedEncoder.Encode(original));
         string legacy = TestHelpers.Store.FindArtifactPath("prepared-source", "local:agent");
@@ -278,9 +265,8 @@ public sealed class ReservedAppendIntegrityTests
         coordinator.FailOnceAt(FileEntityFaultPoint.RollbackWrite);
         try
         {
-            var failed = ResponseParser.Parse(await tools.MemoryAppend("/agent/prepared-source", "FAILED"));
-            failed.Status.Should().Be("error");
-            failed.ErrorCode.Should().Be(ErrorCodes.RecoveryRequired);
+            var failed = await PublishLegacyPair(scope.WorkspaceDir, body, original, "FAILED");
+            failed.Outcome.Should().Be(WholeMemoryOutcome.RecoveryRequired);
             string evidence = Directory.GetFiles(directory, ".file-entity-*.recovery").Should().ContainSingle().Subject;
             var journal = RecoveryLegacyTestParser.ParseFileEntity(File.ReadAllBytes(evidence), ".scrinia", evidence, directory);
             var snapshots = (FileEntityRecoveryBody)journal.TypedBody!;
@@ -293,7 +279,7 @@ public sealed class ReservedAppendIntegrityTests
             Directory.GetFiles(versions, "*.md").Select(File.ReadAllText)
                 .Should().ContainSingle().Which.Should().Be(original);
             coordinator.FailOnceAt(FileEntityFaultPoint.RawBodyRead);
-            Func<Task> recover = () => tools.MemoryAppend("/agent/prepared-source", "UNCOMMITTED");
+            Func<Task> recover = () => PublishLegacyPair(scope.WorkspaceDir, body, original, "UNCOMMITTED");
             await recover.Should().ThrowAsync<IOException>();
             File.Exists(evidence).Should().BeFalse();
             File.Exists(body).Should().Be(bodyExists);
@@ -424,7 +410,6 @@ public sealed class ReservedAppendIntegrityTests
 
     [Theory]
     [InlineData("skill", "\n\n")]
-    [InlineData("agent", "\n")]
     public async Task ConcurrentPublicAppendsKeepFullSerialPredecessors(string kind, string separator)
     {
         using var scope = new TestHelpers.StoreScope();
@@ -491,8 +476,7 @@ public sealed class ReservedAppendIntegrityTests
     public async Task TransformPreparationRetainsEntityLockAndCapturesTheCommittedPredecessor()
     {
         using var scope = new TestHelpers.StoreScope();
-        var tools = new ScriniaMcpTools();
-        await tools.MemoryRemember("/agent/preparation", ["ORIGINAL-TAIL"], description: "ORIGINAL-TAIL");
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "preparation", "ORIGINAL-TAIL");
         string body = Path.Combine(PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir), "preparation.md");
         var target = new FileEntityTarget("agent", "preparation", body,
             Path.ChangeExtension(body, ".meta.json"), Path.Combine(Path.GetDirectoryName(body)!, "versions"));
@@ -551,7 +535,7 @@ public sealed class ReservedAppendIntegrityTests
     public async Task TransformRefusesRetargetingBeforePublication(string member)
     {
         using var scope = new TestHelpers.StoreScope();
-        await new ScriniaMcpTools().MemoryRemember("/agent/target", ["original"], description: "original");
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "target", "original");
         string body = Path.Combine(PathRouter.ToFileEntityDir("agent", scope.WorkspaceDir), "target.md");
         var target = new FileEntityTarget("agent", "target", body,
             Path.ChangeExtension(body, ".meta.json"), Path.Combine(Path.GetDirectoryName(body)!, "versions"));
@@ -588,7 +572,6 @@ public sealed class ReservedAppendIntegrityTests
 
     [Theory]
     [InlineData("skill")]
-    [InlineData("agent")]
     public async Task AppendRetainsCommittedWarningAndRecoveryIdentity(string kind)
     {
         using var scope = new TestHelpers.StoreScope();
@@ -598,9 +581,7 @@ public sealed class ReservedAppendIntegrityTests
         B0FaultSeam.FailOnceAt(B0FaultSeam.FaultPhase.FileEntityEvidenceCleanup, FileEntityFaultPoint.EvidenceCleanup.ToString());
         try
         {
-            McpResponse response = kind == "skill"
-                ? await ScriniaMcpTools.AppendSkillAsync("warning", ["suffix"], CancellationToken.None)
-                : await tools.AppendAgentAsync("warning", ["suffix"], CancellationToken.None);
+            McpResponse response = await ScriniaMcpTools.AppendSkillAsync("warning", ["suffix"], CancellationToken.None);
             response.Status.Should().Be("success_with_warning");
             response.Path.Should().Be(address);
             response.PersistedPath.Should().Be(address);
@@ -613,16 +594,13 @@ public sealed class ReservedAppendIntegrityTests
 
     [Theory]
     [InlineData("skill")]
-    [InlineData("agent")]
     public async Task FirstReservedPublicationRetainsCleanupWarningAndRecoveryIdentity(string kind)
     {
         using var scope = new TestHelpers.StoreScope();
         B0FaultSeam.FailOnceAt(B0FaultSeam.FaultPhase.FileEntityEvidenceCleanup, FileEntityFaultPoint.EvidenceCleanup.ToString());
         try
         {
-            McpResponse response = kind == "skill"
-                ? await ScriniaMcpTools.AppendSkillAsync("qa", ["suffix"], CancellationToken.None)
-                : await new ScriniaMcpTools().WriteAgentAsync("qa", ["body"], CancellationToken.None);
+            McpResponse response = await ScriniaMcpTools.AppendSkillAsync("qa", ["suffix"], CancellationToken.None);
             response.Status.Should().Be("success_with_warning");
             response.Path.Should().Be($"/{kind}/qa");
             response.PersistedPath.Should().Be($"/{kind}/qa");
@@ -635,7 +613,6 @@ public sealed class ReservedAppendIntegrityTests
 
     [Theory]
     [InlineData("skill", "\n\n")]
-    [InlineData("agent", "\n")]
     public async Task AppendArchivesExactHandAuthoredUtf8Bytes(string kind, string separator)
     {
         using var scope = new TestHelpers.StoreScope();
@@ -650,6 +627,16 @@ public sealed class ReservedAppendIntegrityTests
         string archive = Directory.GetFiles(Path.Combine(Path.GetDirectoryName(path)!, "versions"), "*.md")
             .Should().ContainSingle().Subject;
         File.ReadAllBytes(archive).Should().Equal(bytes);
+    }
+
+    // Reproduce a historical transaction directly so rollback, archive and replay remain tested.
+    private static Task<FileEntityMutationResult> PublishLegacyPair(string root, string body, string predecessor, string suffix)
+    {
+        var mutation = new FileEntityMutation("agent", Path.GetFileNameWithoutExtension(body), body,
+            Path.ChangeExtension(body, ".meta.json"), Path.Combine(Path.GetDirectoryName(body)!, "versions"),
+            Encoding.UTF8.GetBytes(predecessor + "\n" + suffix), "{}"u8.ToArray(), false, false,
+            sourceBodyToArchive: File.Exists(body) ? null : Encoding.UTF8.GetBytes(predecessor));
+        return new FileEntityTransactionCoordinator(root).ExecuteAsync(mutation);
     }
 
     private static FileEntityMutation AppendedMutation(

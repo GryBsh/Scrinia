@@ -12,12 +12,11 @@ public sealed partial class ScriniaMcpTools
     {
         if (address.Kind != MemoryAddressKind.Persistent) return null;
         string path = address.ToString();
-        string? kind = path.StartsWith("/agent/", StringComparison.OrdinalIgnoreCase) ? "agent"
-            : path.StartsWith("/skill/", StringComparison.OrdinalIgnoreCase) ? "skill" : null;
-        if (kind is null) return null;
-        string name = path[(kind.Length + 2)..];
+        const string kind = "skill";
+        if (!path.StartsWith("/skill/", StringComparison.OrdinalIgnoreCase)) return null;
+        string name = path["/skill/".Length..];
         if (!PathRouter.TryToFileEntityPath(kind, name, store.WorkspaceRoot, out string body))
-            throw new ArgumentException("Link endpoints under /agent/ and /skill/ require a valid file name.");
+            throw new ArgumentException("Link endpoints under /skill/ require a valid file name.");
         return new(kind, name, body, Path.ChangeExtension(body, ".meta.json"),
             Path.Combine(Path.GetDirectoryName(body)!, "versions"));
     }
@@ -29,10 +28,7 @@ public sealed partial class ScriniaMcpTools
         if (target is null) return Exists(store, address);
         using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: false, ct);
         if (lease.CapturedAbsentWorkspace || !File.Exists(target.BodyPath))
-        {
-            lease.Dispose();
-            return target.EntityKind == "agent" && Exists(store, address);
-        }
+            return false;
 
         // Validate both sidecars before either endpoint is changed. Read again under the
         // entity lock during publication so concurrent reference additions are not lost.
@@ -68,10 +64,7 @@ public sealed partial class ScriniaMcpTools
         }
         catch (FileNotFoundException)
         {
-            // Older agents may still be indexed NMP entries; Markdown wins when present.
-            return target.EntityKind == "agent"
-                ? await UpdateMeta(address, attributes: ReferenceTo(destination), cancellationToken: ct)
-                : ResponseBuilder.Error($"Memory '{address}' no longer exists.", ErrorCodes.NotFound);
+            return ResponseBuilder.Error($"Memory '{address}' no longer exists.", ErrorCodes.NotFound);
         }
         catch (WholeMemoryTransactionException exception)
         {
@@ -83,19 +76,6 @@ public sealed partial class ScriniaMcpTools
         FileEntityTarget target, RawMemberSnapshot snapshot, MemoryAddress destination)
     {
         string now = DateTimeOffset.UtcNow.ToString("o");
-        if (target.EntityKind == "agent")
-        {
-            AgentFileMeta metadata = ReadSidecarSnapshotOrRefuse(
-                snapshot, target.BodyPath, ScriniaMcpJsonContext.Default.AgentFileMeta)
-                ?? new AgentFileMeta(now, now);
-            metadata = metadata with
-            {
-                UpdatedAt = now,
-                Unknown = LinkedFileReferences(metadata.Unknown, snapshot, destination)
-            };
-            return JsonSerializer.SerializeToUtf8Bytes(metadata, ScriniaMcpJsonContext.Default.AgentFileMeta);
-        }
-
         SkillFileMeta skill = ReadSidecarSnapshotOrRefuse(
             snapshot, target.BodyPath, ScriniaMcpJsonContext.Default.SkillFileMeta)
             ?? new SkillFileMeta(null, null, null, null, now, now);

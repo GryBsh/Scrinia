@@ -32,7 +32,6 @@ public sealed class SharedOperationTests
 
     [Theory]
     [InlineData("/skill/reviewer")]
-    [InlineData("/agent/preferences")]
     public async Task File_entities_are_base_local_persistent_and_do_not_fall_back_to_builtins(string path)
     {
         using var fixture = new SharedOperationFixture();

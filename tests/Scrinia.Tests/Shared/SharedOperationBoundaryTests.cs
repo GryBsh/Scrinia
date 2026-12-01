@@ -179,7 +179,8 @@ public sealed class SharedOperationBoundaryTests
     {
         using var fixture = new SharedOperationFixture();
         await fixture.Tools.Remember("team", "/skill/one", ["zebra searchable-looking body"], description: "zebra searchable-looking body");
-        await fixture.Tools.Remember("team", "/agent/two", ["zebra other body"], description: "zebra other body");
+        LegacyPersonaFixture.SeedMarkdown(fixture.BaseRoot, "two", "zebra other body");
+        await fixture.Tools.Refresh("team");
         (await fixture.Tools.List()).Should().Contain("path: /skill/one").And.Contain("path: /agent/two");
         (await fixture.Tools.Recall("team", "/skill/one")).Should().Contain("zebra");
         (await fixture.Tools.Search("zebra")).Should().Contain("results: []");
@@ -387,16 +388,16 @@ public sealed class SharedOperationBoundaryTests
     {
         using var fixture = new SharedOperationFixture();
         await fixture.Tools.Remember("team", "/skill/one", ["body one\r\n"], description: "body one\r\n");
-        await fixture.Tools.Remember("team", "/agent/two", ["body two"], description: "body two");
+        await fixture.Tools.Remember("team", "/skill/two", ["body two"], description: "body two");
         string first = Path.Combine(fixture.BaseRoot, ".scrinia", "skills", "one.md");
         File.WriteAllText(Path.ChangeExtension(first, ".meta.json"), "{\"custom\":{\"keep\":true}}");
         await fixture.Tools.Refresh("team");
         byte[] before = File.ReadAllBytes(first);
-        (await fixture.Tools.Link("team", "/skill/one", "/agent/two", "do not persist me")).Should().Contain("mutation: applied");
+        (await fixture.Tools.Link("team", "/skill/one", "/skill/two", "do not persist me")).Should().Contain("mutation: applied");
         File.ReadAllBytes(first).Should().Equal(before);
         string sidecar = File.ReadAllText(Path.ChangeExtension(first, ".meta.json"));
         using var metadata = JsonDocument.Parse(sidecar);
-        metadata.RootElement.GetProperty("ref")[0].GetString().Should().Be("/agent/two");
+        metadata.RootElement.GetProperty("ref")[0].GetString().Should().Be("/skill/two");
         metadata.RootElement.GetProperty("custom").GetProperty("keep").GetBoolean().Should().BeTrue();
         sidecar.Should().NotContain("do not persist me");
         (await fixture.Tools.Recall("team", "/skill/one")).Should().Contain("attributes: {}").And.Contain("keywords: []");

@@ -256,11 +256,11 @@ public class RegisteredFormatsTests
     }
 
     [Fact]
-    public async Task ReWritingAnAgentConfig_KeepsItsCurrentVersionAndUnknownSidecarFields()
+    public async Task RefusingAnAgentRewrite_KeepsItsCurrentVersionAndUnknownSidecarFields()
     {
         using var scope = new TestHelpers.StoreScope();
         var tools = new ScriniaMcpTools();
-        await tools.MemoryRemember("/agent/profile", ["you are helpful"], description: "you are helpful");
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "profile", "you are helpful");
 
         string metaPath = Path.Combine(scope.WorkspaceDir, ".scrinia", "agent", "profile.meta.json");
         var seededSidecar = JsonNode.Parse(File.ReadAllText(metaPath))!.AsObject();
@@ -268,7 +268,7 @@ public class RegisteredFormatsTests
         seededSidecar["futureThing"] = JsonValue.Create(42);
         File.WriteAllText(metaPath, seededSidecar.ToJsonString());
 
-        await tools.MemoryRemember("/agent/profile", ["you are rewritten"], description: "you are rewritten");
+        (await tools.MemoryRemember("/agent/profile", ["you are rewritten"], "profile")).Should().Contain(ErrorCodes.ReservedPathOperationForbidden);
 
         _ = new FileMemoryStore(scope.WorkspaceDir);
         var rewrittenSidecar = JsonDocument.Parse(File.ReadAllBytes(metaPath)).RootElement;
@@ -320,17 +320,12 @@ public class RegisteredFormatsTests
                 "a refused rewrite must not deposit a versions/ entry for a change it rejected");
     }
 
-    /// <summary>
-    /// The AGENT path's carry-forward, pinned. It received the identical fix as the skill path
-    /// and had no test of its own -- deleting BOTH of its carry-forwards left the whole suite
-    /// green. A symmetric untested path is where the next defect lives.
-    /// </summary>
     [Fact]
     public async Task ReWritingAnAgentConfig_WhoseSidecarIsNewer_IsRefused()
     {
         using var scope = new TestHelpers.StoreScope();
         var tools = new ScriniaMcpTools();
-        await tools.MemoryRemember("/agent/profile", ["you are helpful"], description: "you are helpful");
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "profile", "you are helpful");
 
         StampVersion(
             Path.Combine(scope.WorkspaceDir, ".scrinia", "agent", "profile.meta.json"),
@@ -344,9 +339,8 @@ public class RegisteredFormatsTests
         int versionsBefore = Directory.Exists(agentVersions)
             ? Directory.GetFiles(agentVersions).Length : 0;
 
-        Func<Task> act = () => tools.MemoryRemember("/agent/profile", ["you are rewritten"], description: "you are rewritten");
-
-        await act.Should().ThrowAsync<ScopeReadOnlyException>();
+        (await tools.MemoryRemember("/agent/profile", ["you are rewritten"], "profile"))
+            .Should().Contain(ErrorCodes.ReservedPathOperationForbidden);
 
         _ = new FileMemoryStore(scope.WorkspaceDir);
         File.ReadAllBytes(agentPath).Should().Equal(bodyBefore,
@@ -404,14 +398,7 @@ public class RegisteredFormatsTests
     public async Task ReWritingAnAgent_WhenTheSidecarMoveFails_ReportsDurableWriteFailureAndRestoresThePair()
     {
         using var scope = new TestHelpers.StoreScope();
-        var tools = new ScriniaMcpTools();
-        await tools.MemoryRemember("/agent/durable-control", ["original control agent"], description: "original control agent");
-        await tools.MemoryRemember("/agent/durable-control", ["replacement control agent"], description: "replacement control agent");
-        string controlPath = Path.Combine(scope.WorkspaceDir, ".scrinia", "agent", "durable-control.md");
-        File.Exists(controlPath).Should().BeTrue();
-        File.Exists(Path.ChangeExtension(controlPath, ".meta.json")).Should().BeTrue();
-
-        await tools.MemoryRemember("/agent/durable-probe", ["original agent"], description: "original agent");
+        LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "durable-probe", "original agent");
 
         string agentPath = Path.Combine(scope.WorkspaceDir, ".scrinia", "agent", "durable-probe.md");
         string sidecarPath = Path.ChangeExtension(agentPath, ".meta.json");
@@ -425,10 +412,11 @@ public class RegisteredFormatsTests
                 : null;
         try
         {
-            var response = ResponseParser.Parse(
-                await tools.MemoryRemember("/agent/durable-probe", ["failed sidecar replacement"], description: "failed sidecar replacement"));
-
-            response.ErrorCode.Should().Be(ErrorCodes.DurableWriteFailed);
+            var coordinator = new FileEntityTransactionCoordinator(scope.WorkspaceDir);
+            Func<Task> publish = () => coordinator.ExecuteAsync(new FileEntityMutation(
+                "agent", "durable-probe", agentPath, sidecarPath, versionsDir,
+                "failed replacement"u8.ToArray(), "{}"u8.ToArray(), false, false));
+            await publish.Should().ThrowAsync<WholeMemoryTransactionException>();
         }
         finally
         {

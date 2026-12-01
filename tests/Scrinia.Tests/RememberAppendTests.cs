@@ -11,7 +11,6 @@ public sealed class RememberAppendTests
     [Theory]
     [InlineData("/people/user/profile")]
     [InlineData("~profile")]
-    [InlineData("/agent/profile")]
     [InlineData("/skill/custom-memory")]
     public async Task Remember_preserves_existing_facts_when_learning_additional_chunks(string path)
     {
@@ -66,7 +65,6 @@ public sealed class RememberAppendTests
     [Theory]
     [InlineData("/people/user/profile")]
     [InlineData("~profile")]
-    [InlineData("/agent/profile")]
     [InlineData("/skill/custom-memory")]
     public async Task Replacement_requires_explicit_opt_in(string path)
     {
@@ -101,7 +99,10 @@ public sealed class RememberAppendTests
     {
         using var scope = new TestHelpers.StoreScope();
         var tools = new ScriniaMcpTools();
-        await tools.MemoryRemember(path, ["original"], description: "original");
+        if (path.StartsWith("/agent/"))
+            LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "invalid", "original");
+        else
+            await tools.MemoryRemember(path, ["original"], description: "original");
         string result = await tools.MemoryRemember(path, ["new partial content", null!], description: "new partial content");
         Assert.Contains("status: error", result);
         string recalled = await tools.MemoryRecall(path);
@@ -117,7 +118,10 @@ public sealed class RememberAppendTests
         using var scope = new TestHelpers.StoreScope();
         var tools = new ScriniaMcpTools();
         string path = $"/{kind}/orphan";
-        await tools.MemoryRemember(path, ["original"], description: "original");
+        if (kind == "agent")
+            LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "orphan", "original", """{"createdAt":"original"}""");
+        else
+            await tools.MemoryRemember(path, ["original"], description: "original");
         string directory = Path.Combine(scope.WorkspaceDir, ".scrinia", kind == "skill" ? "skills" : "agent");
         string bodyPath = Path.Combine(directory, "orphan.md");
         string metaPath = Path.Combine(directory, "orphan.meta.json");
@@ -128,7 +132,12 @@ public sealed class RememberAppendTests
         File.Delete(bodyPath);
 
         string result = await tools.MemoryRemember(path, ["new body"], description: "new body");
-        Assert.DoesNotContain("status: error", result);
+        if (kind == "agent")
+        {
+            Assert.Contains(ErrorCodes.ReservedPathOperationForbidden, result);
+            Assert.False(File.Exists(bodyPath));
+        }
+        else Assert.DoesNotContain("status: error", result);
         var updated = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(metaPath))!;
         Assert.Equal(createdAt, updated["createdAt"]!.GetValue<string>());
         Assert.Equal("preserve me", updated["customField"]!.GetValue<string>());

@@ -43,7 +43,6 @@ public sealed class RememberDescriptionTests
     [Theory]
     [InlineData("/notes/probe")]
     [InlineData("~probe")]
-    [InlineData("/agent/probe")]
     [InlineData("/skill/probe")]
     public async Task Description_is_saved_on_create_append_and_replace(string path)
     {
@@ -65,7 +64,6 @@ public sealed class RememberDescriptionTests
 
     [Theory]
     [InlineData("/notes/probe")]
-    [InlineData("/agent/probe")]
     [InlineData("/skill/probe")]
     public async Task Failed_append_preserves_previous_description_and_content(string path)
     {
@@ -98,7 +96,6 @@ public sealed class RememberDescriptionTests
     [Theory]
     [InlineData("/note")]
     [InlineData("/skill/probe")]
-    [InlineData("/agent/probe")]
     public async Task Shared_description_is_required_and_survives_restart(string path)
     {
         using var fixture = new SharedOperationFixture();
@@ -152,7 +149,10 @@ public sealed class RememberDescriptionTests
     {
         using var scope = new TestHelpers.StoreScope();
         var tools = new ScriniaMcpTools();
-        await Write(tools, path, ["Detailed instructions."], "Review practices and scope.");
+        if (listing == "/agent")
+            LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "probe", "Detailed instructions.",
+                """{"description":"Review practices and scope."}""");
+        else await Write(tools, path, ["Detailed instructions."], "Review practices and scope.");
         Assert.Contains("Review practices and scope.", await tools.MemoryRecall(listing));
     }
 

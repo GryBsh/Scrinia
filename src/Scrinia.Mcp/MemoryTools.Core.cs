@@ -290,77 +290,6 @@ public sealed partial class ScriniaMcpTools
     {
         var store = CurrentStore;
 
-        // ── Agent config path (/agent/* → .scrinia/agent/{name}.md) ──
-        string nameText = name.ToString();
-        if (nameText.StartsWith("/agent/", StringComparison.OrdinalIgnoreCase))
-        {
-            string agentSubject = nameText["/agent/".Length..].Trim();
-
-            // Validated first, so /agent/ and /skill/ answer the same way for the same bad input:
-            // a bad name is INVALID_PARAMETER on both, never whatever the next guard would have
-            // said. The path check below stays as defence in depth.
-            if (!FileEntityName.IsValid(agentSubject))
-                return ResponseBuilder.Error(
-                    "Invalid agent config name. Use letters, digits, '-', '_' or '.' only.",
-                    ErrorCodes.InvalidParameter,
-                    "Use a path like '/agent/profile' for the agent config.");
-
-            // The /agent/ branch writes a .md file plus a JSON sidecar into the workspace. The
-            // branch reads the configured workspace store directly after validating the subject.
-            string agentDir = PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot);
-            if (!PathRouter.TryToFileEntityPath("agent", agentSubject, store.WorkspaceRoot, out string filePath))
-                return ResponseBuilder.Error(
-                    "Invalid agent config name. Use letters, digits, '-', '_' or '.' only.", ErrorCodes.InvalidParameter,
-                    "Use a path like '/agent/profile' for the agent config.");
-            using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: true, cancellationToken);
-            FileMemoryStore.EnsureGitIgnore(store.WorkspaceRoot);
-            Directory.CreateDirectory(agentDir);
-
-            // BEFORE the archive and the body write, not after. Both are side effects with no
-            // rollback, so a refusal raised later leaves the previous config destroyed and its
-            // metadata describing content that no longer exists.
-            var existingMeta = ReadSidecarMetaOrRefuse(filePath, ScriniaMcpJsonContext.Default.AgentFileMeta);
-
-            string agentContent = string.Join("\n", content);
-            cancellationToken.ThrowIfCancellationRequested();
-
-            string now = DateTimeOffset.UtcNow.ToString("o");
-            var meta = new AgentFileMeta(
-                CreatedAt: existingMeta?.CreatedAt ?? now,
-                UpdatedAt: now,
-                // Carried forward, exactly as CreatedAt above is. Without this the extension bucket
-                // is decorative: every skill/agent rewrite builds a FRESH record with an empty bucket
-                // and a null version, so the first rewrite after versioning shipped would delete the
-                // unknown fields versioning exists to preserve -- and, because the fresh record
-                // declares no version, it would sail past the write gate while doing it. Same defect
-                // BuildDerivedEntry closes for the artifact sidecar; same fix.
-                SchemaVersion: existingMeta?.SchemaVersion)
-            {
-                Description = string.IsNullOrWhiteSpace(description) ? existingMeta?.Description : description,
-                // COPIED, never aliased -- same rule as ArtifactEntry.Unknown.
-                Unknown = existingMeta?.Unknown is { } u
-                    ? new Dictionary<string, System.Text.Json.JsonElement>(u)
-                    : null
-            };
-            long agentBytes = System.Text.Encoding.UTF8.GetByteCount(agentContent);
-            byte[] serializedMeta = System.Text.Encoding.UTF8.GetBytes(
-                JsonSerializer.Serialize(meta, ScriniaMcpJsonContext.Default.AgentFileMeta));
-            try
-            {
-                FileEntityMutationResult result = await PublishFileEntityAsync(
-                    "agent", agentSubject, filePath, Path.ChangeExtension(filePath, ".meta.json"),
-                    Path.Combine(agentDir, "versions"), System.Text.Encoding.UTF8.GetBytes(agentContent),
-                    serializedMeta, false, false, cancellationToken);
-                return FileEntitySuccessResponse(
-                    result, $"Remembered: agent:{agentSubject} ({FormatBytes(agentBytes)}).",
-                    actionLabel, $"agent/{agentSubject}");
-            }
-            catch (WholeMemoryTransactionException exception)
-            {
-                return WholeMemoryFailureResponse(exception, $"agent/{agentSubject}");
-            }
-        }
-
         // ── Every other path: the STORE derives, this tool does not ──────
         //
         // Everything that used to stand here — AnalyzeText, the keyword merge and its TF boosts,
@@ -385,6 +314,7 @@ public sealed partial class ScriniaMcpTools
                     WriteAttributes(attributes, tags, anchors, reviewAfter, reviewWhen)
                         ?? new Dictionary<string, string[]>()), keywords ?? [], description: description);
 
+            if (CheckPersonaAuthoring("remember", name, cancellationToken) is { } refused) return refused;
             ArtifactEntry entry;
             WholeMemoryResult? transactionResult = null;
             if (store is FileMemoryStore fileStore)
@@ -1236,6 +1166,7 @@ public sealed partial class ScriniaMcpTools
             return InvalidMemoryWriteResponse(ex).WithOperationId(appendOperationId);
         }
 
+        if (CheckPersonaAuthoring("append", name, cancellationToken) is { } refused) return refused;
         IMemoryOperationHook? operationHook = sink as IMemoryOperationHook;
         if (operationHook is not null)
         {
@@ -1578,6 +1509,7 @@ public sealed partial class ScriniaMcpTools
         // An ephemeral side is no longer refused at all: UpdateMeta handles a ~name, in both store
         // modes, so existence is the only thing left for link itself to check.
         var store = CurrentStore;
+        if (CheckPersonaAuthoring("link", from, cancellationToken, to) is { } refused) return refused;
         string? missing = !LinkEndpointExists(store, from, to, cancellationToken) ? from.ToString()
             : !LinkEndpointExists(store, to, from, cancellationToken) ? to.ToString() : null;
         if (missing is not null)

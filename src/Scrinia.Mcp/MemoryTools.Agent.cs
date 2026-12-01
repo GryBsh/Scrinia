@@ -2,129 +2,44 @@ using Scrinia.Core;
 using Scrinia.Core.Bundles;
 using Scrinia.Core.Models;
 using Scrinia.Mcp.SharedContracts;
-using System.Text;
-using System.Text.Json;
 
 namespace Scrinia.Mcp;
 
 public sealed partial class ScriniaMcpTools
 {
-    internal async Task<McpResponse> WriteAgentAsync(
-        string subject, string[]? content, CancellationToken cancellationToken, string? description = null)
+    internal static McpResponse? CheckPersonaAuthoring(string operation, MemoryAddress address,
+        CancellationToken ct, MemoryAddress? destination = null)
     {
-        if (!FileEntityName.IsValid(subject))
-            return ResponseBuilder.Error(
-                "Invalid agent config name. Use letters, digits, '-', '_' or '.' only.",
-                ErrorCodes.InvalidParameter,
-                "Use a path like '/agent/profile' for the agent config.");
-        if (content is not { Length: > 0 })
-            return ResponseBuilder.Error("A reserved-path write requires non-empty content.", ErrorCodes.InvalidParameter);
+        if (!RetiredPersonaPolicy.ForbidsAuthoring(operation, address, destination)) return null;
+        var entities = RetiredPersonaPolicy.FileEndpoints(address, destination);
+        if (entities.Any(entity => !FileEntityName.IsValid(entity.Name)))
+            return ResponseBuilder.Error("Invalid reserved file entity name.", ErrorCodes.InvalidParameter);
 
         var store = CurrentStore;
-        string agentDir = PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot);
-        if (!PathRouter.TryToFileEntityPath("agent", subject, store.WorkspaceRoot, out string filePath))
-            return ResponseBuilder.Error("Invalid agent config name.", ErrorCodes.InvalidParameter);
-
-        using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: true, cancellationToken);
-        FileMemoryStore.EnsureGitIgnore(store.WorkspaceRoot);
-        Directory.CreateDirectory(agentDir);
-        var existingMeta = ReadSidecarMetaOrRefuse(filePath, ScriniaMcpJsonContext.Default.AgentFileMeta);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        string body = string.Join("\n", content);
-        string now = DateTimeOffset.UtcNow.ToString("o");
-        var metadata = new AgentFileMeta(
-            existingMeta?.CreatedAt ?? now,
-            now,
-            existingMeta?.SchemaVersion)
-        {
-            Description = description ?? existingMeta?.Description,
-            Unknown = existingMeta?.Unknown is { } unknown
-                ? new Dictionary<string, JsonElement>(unknown)
-                : null
-        };
-
         try
         {
-            FileEntityMutationResult result = await PublishFileEntityAsync(
-                "agent", subject, filePath, Path.ChangeExtension(filePath, ".meta.json"),
-                Path.Combine(agentDir, "versions"), Encoding.UTF8.GetBytes(body),
-                Encoding.UTF8.GetBytes(JsonSerializer.Serialize(metadata, ScriniaMcpJsonContext.Default.AgentFileMeta)),
-                false, false, cancellationToken);
-            return FileEntitySuccessResponse(
-                result, $"Remembered: agent:{subject} ({FormatBytes(Encoding.UTF8.GetByteCount(body))}).",
-                "stored", $"agent/{subject}").WithPath($"/agent/{subject}");
-        }
-        catch (WholeMemoryTransactionException exception)
-        {
-            return WholeMemoryFailureResponse(exception, $"agent/{subject}");
-        }
-    }
-
-    internal async Task<McpResponse> AppendAgentAsync(
-        string subject, string[]? content, CancellationToken cancellationToken, bool createIfMissing = false, string? description = null)
-    {
-        if (content is not { Length: > 0 })
-            return ResponseBuilder.Error("A reserved-path append requires non-empty content.", ErrorCodes.InvalidParameter);
-
-        var store = CurrentStore;
-        if (!PathRouter.TryToFileEntityPath("agent", subject, store.WorkspaceRoot, out string filePath))
-            return ResponseBuilder.Error("Invalid agent config name.", ErrorCodes.InvalidParameter);
-        string directory = PathRouter.ToFileEntityDir("agent", store.WorkspaceRoot);
-        var target = new FileEntityTarget("agent", subject, filePath,
-            Path.ChangeExtension(filePath, ".meta.json"), Path.Combine(directory, "versions"));
-        bool promoted = false;
-        try
-        {
-            FileEntityMutationResult result = await new FileEntityTransactionCoordinator(store.WorkspaceRoot)
-                .TransformAsync(target, async (current, ct) =>
-                {
-                    AgentFileMeta? existing = ReadSidecarSnapshotOrRefuse(
-                        current.Meta, filePath, ScriniaMcpJsonContext.Default.AgentFileMeta);
-                    RawFileEntityContent<AgentFileMeta> raw = await LoadRawAgentAsync(store, subject,
-                        current.Body.Existed ? DecodeFileEntityBody(current.Body.Bytes) : null, existing, ct)
-                        ?? (createIfMissing
-                            ? new RawFileEntityContent<AgentFileMeta>("", existing, FileEntityContentSource.Disk)
-                            : throw new FileNotFoundException($"Agent '{subject}' not found."));
-                    promoted = raw.Source == FileEntityContentSource.LegacyAgent;
-                    string now = DateTimeOffset.UtcNow.ToString("o");
-                    AgentFileMeta metadata = raw.Metadata is { } prior
-                        ? prior with
-                        {
-                            UpdatedAt = now,
-                            Description = description ?? prior.Description,
-                            Unknown = prior.Unknown is { } unknown ? new Dictionary<string, JsonElement>(unknown) : null
-                        }
-                        : new AgentFileMeta(now, now) { Description = description };
-                    string updated = (raw.Body.Length == 0 ? "" : raw.Body + "\n") + string.Join("\n", content);
-                    byte[] body = Encoding.UTF8.GetBytes(updated);
-                    byte[] meta = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(
-                        metadata, ScriniaMcpJsonContext.Default.AgentFileMeta));
-                    FileMemoryStore.EnsureGitIgnore(store.WorkspaceRoot);
-                    return new FileEntityMutation(target.EntityKind, target.Name,
-                        target.BodyPath, target.MetaPath, target.VersionsDirectory, body, meta, false, false,
-                        sourceBodyToArchive: raw.SourceBodyToArchive);
-                }, cancellationToken);
-            if (promoted && result.Outcome is WholeMemoryOutcome.Created or WholeMemoryOutcome.Replaced)
+            using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: false, ct);
+            if (!lease.CapturedAbsentWorkspace)
             {
-                using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: true, cancellationToken);
-                MemoryAddress address = MemoryAddress.Parse($"/agent/{subject}");
-                (string scope, string legacySubject) = store.ResolveAddress(address);
-                store.Remove(address);
-                store.DeleteArtifact(legacySubject, scope);
+                using var barrier = LegacyPersonaInventory.HoldNmpRecoveryBarrier(store, lease, includeCurrent: true, ct);
+                var coordinator = new FileEntityTransactionCoordinator(store.WorkspaceRoot);
+                foreach (var (kind, name) in entities)
+                {
+                    var pending = coordinator.InspectPendingEvidence(lease, PathRouter.ToFileEntityDir(kind, store.WorkspaceRoot), kind, name, ct);
+                    if (pending is not null) return FileEntityFailureResponse(pending, $"{kind}/{name}");
+                }
             }
-            return FileEntitySuccessResponse(result,
-                $"Appended to /agent/{subject}.", "appended", $"agent/{subject}");
         }
-        catch (FileNotFoundException exception)
+        catch (RestoreRecoveryException exception) { return RecoveryBlockedResponse(exception); }
+        catch (AppendStoreException exception) when (exception.Code == AppendStoreErrorCode.RecoveryRequired && exception.Recovery is not null)
         {
-            return ResponseBuilder.Error(exception.Message, ErrorCodes.NotFound,
-                "remember({ path: '/agent/profile', description: 'Assistant role and behavior.', content: [...] })");
+            return AppendRecoveryBlockedResponse(exception, "local:agent");
         }
-        catch (WholeMemoryTransactionException exception)
+        catch (BundleImportException exception)
         {
-            return WholeMemoryFailureResponse(exception, $"agent/{subject}");
+            return ResponseBuilder.Error(exception, "Resolve retained bundle recovery evidence before retrying.");
         }
+        return ResponseBuilder.Error(RetiredPersonaPolicy.Message, RetiredPersonaPolicy.ErrorCode);
     }
 
     internal async Task<McpResponse> ReadAgentAsync(string subject, CancellationToken cancellationToken)

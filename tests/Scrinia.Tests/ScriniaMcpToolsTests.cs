@@ -2390,16 +2390,13 @@ public sealed class ScriniaMcpToolsTests
     }
 
     [Fact]
-    public async Task MemoryRemember_AgentPath_ProducesGitIgnore()
+    public async Task MemoryRemember_AgentPath_PreservesAbsentWorkspace()
     {
         using var scope = new TestHelpers.StoreScope(createStoreDir: false);
 
-        await Tools().MemoryRemember(path: "/agent/my-agent", content: ["agent config content"], description: "agent config content");
-
-        string gitignorePath = Path.Combine(scope.WorkspaceDir, ".scrinia", ".gitignore");
-        File.Exists(gitignorePath).Should().BeTrue(
-            because: "the first write under an /agent/ path bypasses Upsert/SaveIndex via a " +
-                     "direct Directory.CreateDirectory, and must still materialize .gitignore");
+        (await Tools().MemoryRemember("/agent/my-agent", ["agent config content"], "persona"))
+            .Should().Contain(ErrorCodes.ReservedPathOperationForbidden);
+        Directory.Exists(Path.Combine(scope.WorkspaceDir, ".scrinia")).Should().BeFalse();
     }
 
     // ── agent is a hand-authored file entity and is never swept by StoreLayoutMigration.

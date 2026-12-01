@@ -39,7 +39,6 @@ public sealed class CliReviewGapTests
     [Theory]
     [InlineData("/findings/identity")]
     [InlineData("/skill/identity")]
-    [InlineData("/agent/identity")]
     [InlineData("MixedCase")]
     public async Task StoreJsonReturnsCommittedIdentity(string address)
     {
@@ -53,7 +52,7 @@ public sealed class CliReviewGapTests
         var output = JsonSerializer.Deserialize(json, CliJsonContext.Default.CliStoreOutput)!;
         output.Name.Should().Be(address);
         output.Message.Should().StartWith("status: success");
-        if (address.StartsWith("/skill/", StringComparison.Ordinal) || address.StartsWith("/agent/", StringComparison.Ordinal))
+        if (address.StartsWith("/skill/", StringComparison.Ordinal))
         {
             string kind = address.Split('/')[1];
             File.Exists(Path.Combine(PathRouter.ToFileEntityDir(kind, scope.WorkspaceDir), "identity.md"))

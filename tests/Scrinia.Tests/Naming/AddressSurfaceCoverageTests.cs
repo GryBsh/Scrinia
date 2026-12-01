@@ -54,13 +54,15 @@ public class AddressSurfaceCoverageTests
 
     [Theory]
     [MemberData(nameof(ReservedMcpRememberAddresses))]
-    public async Task McpRemember_ReservedAndOrdinaryAddresses_ReturnSuccessEnvelope(string address)
+    public async Task McpRemember_ReservedAndOrdinaryAddresses_ApplyNamespacePolicy(string address)
     {
         using var scope = new TestHelpers.StoreScope();
 
         var response = ResponseParser.Parse(await Tools().MemoryRemember(address, ["body"], description: "body"));
 
-        response.Status.Should().Be("success", because: address);
+        if (address == "/agent/name")
+            response.ErrorCode.Should().Be(ErrorCodes.ReservedPathOperationForbidden);
+        else response.Status.Should().Be("success", because: address);
     }
 
     public static TheoryData<string> ReservedMcpRememberAddresses => new()

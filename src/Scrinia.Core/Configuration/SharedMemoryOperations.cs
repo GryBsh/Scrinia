@@ -121,12 +121,28 @@ internal static class SharedMemoryOperations
             segment.Equals("versions", StringComparison.OrdinalIgnoreCase)))
             throw new SharedOperationException("INVALID_PATH");
         bool personaDeletion = operation == "forget" && LegacyPersonaInventory.IsPersona(address.Value);
-        using SharedBaseMutationLease lease = runtime.AcquireMutationLease(personaDeletion, ct);
+        bool retiredAuthoring = RetiredPersonaPolicy.ForbidsAuthoring(operation, address, destination);
+        using SharedBaseMutationLease lease = runtime.AcquireMutationLease(personaDeletion || retiredAuthoring, ct);
         // Logical slash addresses are not physical paths. Validate root/freshness now;
         // CommitMutationUnderLease checks the resolved physical targets before publication.
         SharedMutationPreflight preflight = runtime.RevalidateBeforeMutation(null, null);
         if (!preflight.IsSafe) throw new SharedOperationException(preflight.ErrorCode!);
         SharedBaseSnapshot snapshot = runtime.Snapshot;
+        if (retiredAuthoring)
+        {
+            var entities = RetiredPersonaPolicy.FileEndpoints(address, destination);
+            if (entities.Any(entity => !FileEntityName.IsValid(entity.Name)))
+                throw new SharedOperationException("INVALID_PATH");
+            var coordinator = new FileEntityTransactionCoordinator(runtime.RegisteredRoot);
+            foreach (var (kind, name) in entities)
+            {
+                var pending = coordinator.InspectPendingEvidence(lease.Admission,
+                    PathRouter.ToFileEntityDir(kind, runtime.RegisteredRoot), kind, name, ct);
+                if (pending is not null) throw new SharedOperationException("SHARED_BASE_UNAVAILABLE");
+            }
+            VerifyPersonaScopes(includeCurrent: true);
+            throw new SharedOperationException(RetiredPersonaPolicy.ErrorCode);
+        }
         if (personaDeletion && snapshot.Entries.Count(item => item.Path.Equals(address.Value, StringComparison.OrdinalIgnoreCase)) > 1)
             throw new SharedOperationException(LegacyPersonaInventory.Conflict);
         SharedMemorySnapshot? existing = null;
@@ -140,17 +156,7 @@ internal static class SharedMemoryOperations
         if (personaDeletion && LegacyPersonaInventory.Enumerate(runtime.Store, lease.Admission, ct)
             .Any(member => member.IsHistorical && member.Address.Value.Equals(address.Value, StringComparison.OrdinalIgnoreCase)))
             throw new SharedOperationException(LegacyPersonaInventory.Conflict);
-        if (personaDeletion)
-        {
-            try
-            {
-                LegacyPersonaInventory.VerifyNmpRecoveryBeforeDeletion(runtime.Store, lease.Admission,
-                    includeCurrent: existing!.IsFileEntity, ct);
-            }
-            catch (RestoreRecoveryException) { throw new SharedOperationException("SHARED_BASE_UNAVAILABLE"); }
-            catch (AppendStoreException exception) when (exception.Code == AppendStoreErrorCode.RecoveryRequired &&
-                exception.Recovery is not null) { throw new SharedOperationException("SHARED_BASE_UNAVAILABLE"); }
-        }
+        if (personaDeletion) VerifyPersonaScopes(includeCurrent: existing!.IsFileEntity);
         if (personaDeletion && existing is { IsFileEntity: false })
         {
             string directory = PathRouter.ToFileEntityDir("agent", runtime.RegisteredRoot);
@@ -238,6 +244,18 @@ internal static class SharedMemoryOperations
                 }
             }
         });
+
+        void VerifyPersonaScopes(bool includeCurrent)
+        {
+            try
+            {
+                LegacyPersonaInventory.VerifyNmpRecoveryBeforeDeletion(runtime.Store, lease.Admission,
+                    includeCurrent, ct);
+            }
+            catch (RestoreRecoveryException) { throw new SharedOperationException("SHARED_BASE_UNAVAILABLE"); }
+            catch (AppendStoreException exception) when (exception.Code == AppendStoreErrorCode.RecoveryRequired &&
+                exception.Recovery is not null) { throw new SharedOperationException("SHARED_BASE_UNAVAILABLE"); }
+        }
     }
 
     private static MemoryWrite PrepareLinkWrite(SharedMemorySnapshot source, SharedMemorySnapshot target)
