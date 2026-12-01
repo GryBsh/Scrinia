@@ -21,6 +21,7 @@ public sealed partial class ScriniaMcpTools
             using WorkspaceLease lease = EnterFileEntityAdmission(store, mutation: false, ct);
             if (!lease.CapturedAbsentWorkspace)
             {
+                RetiredPersonaPolicy.VerifyOrdinaryLinkPeer(store, lease, address, destination, ct);
                 using var barrier = LegacyPersonaInventory.HoldNmpRecoveryBarrier(store, lease, includeCurrent: true, ct);
                 var coordinator = new FileEntityTransactionCoordinator(store.WorkspaceRoot);
                 foreach (var (kind, name) in entities)
@@ -33,7 +34,7 @@ public sealed partial class ScriniaMcpTools
         catch (RestoreRecoveryException exception) { return RecoveryBlockedResponse(exception); }
         catch (AppendStoreException exception) when (exception.Code == AppendStoreErrorCode.RecoveryRequired && exception.Recovery is not null)
         {
-            return AppendRecoveryBlockedResponse(exception, "local:agent");
+            return AppendRecoveryBlockedResponse(exception, exception.DiscoveryBlock?.Scope ?? "local:agent");
         }
         catch (BundleImportException exception)
         {

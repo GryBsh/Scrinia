@@ -15,6 +15,14 @@ public sealed class PersonaRetirementTests
     private const string Message = "Stored-agent authoring is retired. Put assistant instructions in your harness configuration, reusable procedures in /skill/, and facts in ordinary memory paths.";
 
     [Theory]
+    [InlineData("remember", "/ag..ent/name", null)]
+    [InlineData("replace", "/AG..ENT/name", null)]
+    [InlineData("internal-store", "/ag..ent/name", null)]
+    [InlineData("internal-append", "/ag..ent/name", null)]
+    [InlineData("cli-store", "ag..ent/name", null)]
+    [InlineData("cli-append", "ag..ent/name", null)]
+    [InlineData("link", "/ag..ent/name", "/notes/peer")]
+    [InlineData("link", "/notes/peer", "/ag..ent/name")]
     [InlineData("remember", "agent/name", null)]
     [InlineData("remember", "/agent/name", null)]
     [InlineData("replace", "/AGENT/name", null)]
@@ -32,6 +40,8 @@ public sealed class PersonaRetirementTests
         using var provider = EmbeddingsHost.OverrideEmbeddingProviderForTest(null);
         var tools = new ScriniaMcpTools();
         (await tools.MemoryRemember("/notes/peer", ["peer"], "peer")).Should().Contain("status: success");
+        if (path.Contains("..") || destination?.Contains("..") == true)
+            await LegacyPersonaFixture.SeedLegacyAsync(TestHelpers.Store, "name", "existing NMP");
         if (operation is "replace" or "link" or "cli-link")
             LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "name", "existing");
         var sink = new CountingSink();
@@ -54,6 +64,11 @@ public sealed class PersonaRetirementTests
     }
 
     [Theory]
+    [InlineData("remember", "/ag..ent/name", null)]
+    [InlineData("replace", "/ag..ent/name", null)]
+    [InlineData("append", "/ag..ent/name", null)]
+    [InlineData("link", "/ag..ent/name", "/missing")]
+    [InlineData("link", "/missing", "/ag..ent/name")]
     [InlineData("remember", "/agent/name", null)]
     [InlineData("replace", "/AGENT/name", null)]
     [InlineData("append", "/agent/name", null)]
@@ -62,6 +77,11 @@ public sealed class PersonaRetirementTests
     public async Task SharedAuthoringMatrix_RejectsWithoutMutation(string operation, string path, string? destination)
     {
         using var fixture = new SharedOperationFixture();
+        if (path.Contains("..") || destination?.Contains("..") == true)
+        {
+            using var store = FileMemoryStore.CreateShared(fixture.BaseRoot);
+            await LegacyPersonaFixture.SeedLegacyAsync(store, "name", "existing NMP");
+        }
         LegacyPersonaFixture.SeedMarkdown(fixture.BaseRoot, "name", "legacy");
         (await fixture.Tools.Remember("team", "/skill/control", ["control"], "control")).Should().Contain("mutation: applied");
         using var publication = new PublicationProbe();
@@ -143,6 +163,39 @@ public sealed class PersonaRetirementTests
             : (await new ScriniaMcpTools().AppendChunks(["new"], MemoryAddress.Parse("/agent/name"))).ToYaml();
         response.Should().Contain(shared ? "SHARED_BASE_UNAVAILABLE" : "RECOVERY").And.NotContain(Message);
         Snapshot(root).Should().BeEquivalentTo(before);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RetiredLinkPreservesRecoveryAtOrdinaryPeer(bool shared, bool ordinaryFirst)
+    {
+        using var scope = new TestHelpers.StoreScope();
+        using var fixture = new SharedOperationFixture();
+        string root = shared ? fixture.BaseRoot : scope.WorkspaceDir;
+        LegacyPersonaFixture.SeedMarkdown(root, "private-sentinel", "legacy");
+        const string peer = "/notes/peer";
+        var tools = new ScriniaMcpTools();
+        string seeded = shared ? await fixture.Tools.Remember("team", peer, ["peer"], "peer")
+            : await tools.MemoryRemember(peer, ["peer"], "peer");
+        seeded.Should().Contain("status: success");
+        string journal = Path.Combine(root, ".scrinia", "memories", "notes", ".restore-journal.json");
+        File.WriteAllText(journal, "{");
+        var before = Snapshot(root);
+        var sink = new CountingSink();
+        MemoryEventSinkContext.Current = sink;
+        using var writes = new PublicationProbe();
+        const string persona = "/agent/private-sentinel";
+        var (first, second) = ordinaryFirst ? (peer, persona) : (persona, peer);
+        string response = shared ? await fixture.Tools.Link("team", first, second) : await tools.MemoryLink(first, second);
+        response.Should().Contain(shared ? "SHARED_BASE_UNAVAILABLE" : "RECOVERY_BLOCKED").And.NotContain(Message);
+        if (shared) response.Should().Contain("mutation: none").And.NotContain("private-sentinel").And.NotContain(root);
+        else response.Should().Contain("local:notes");
+        Snapshot(root).Should().BeEquivalentTo(before);
+        sink.Calls.Should().Be(0);
+        writes.Calls.Should().Be(0);
     }
 
     internal static string[] Snapshot(string root)

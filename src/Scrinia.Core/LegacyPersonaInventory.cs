@@ -85,7 +85,7 @@ internal static class LegacyPersonaInventory
             string lockPath = Path.Combine(directory, ".lock");
             if (!PathContainment.IsWithin(directory, lockPath)) throw new ScopeContainmentException("local:agent");
             if (readLocks is not null) readLocks.Add(FileLock.AcquireShared(lockPath, TimeSpan.FromSeconds(5), ct));
-            VerifyRecovery(store, directory, ct);
+            ScopeRecoveryInspection.VerifyNoPendingEvidence(store, "local:agent", directory, ct);
             if (directory == requiredDirectory) verifiedRequiredDirectory = true;
         }
         if (!verifiedRequiredDirectory) throw new ScopeContainmentException("local:agent");
@@ -98,26 +98,6 @@ internal static class LegacyPersonaInventory
         public void Dispose()
         {
             while (_held.TryPop(out var scopeLock)) scopeLock.Dispose();
-        }
-    }
-
-    private static void VerifyRecovery(IMemoryStore store, string directory, CancellationToken ct)
-    {
-        const string scope = "local:agent";
-        var evidence = store is FileMemoryStore files
-            ? files.DiscoverRecoveryForScope(scope, directory, ct)
-            : new RecoveryDiscoveryCoordinator().Discover(scope, directory, cancellationToken: ct);
-        if (evidence.BlockingEvidence is { } block) throw FileMemoryStore.CreateDiscoveryRecoveryException(block);
-        if (evidence.CoordinatorRecord is { } coordinator)
-            throw FileMemoryStore.CreateDiscoveryRecoveryException(new RecoveryBlock(scope,
-                MultiMemoryTransactionRecordCodec.GetPath(directory), null, coordinator.TransactionId,
-                RecoveryBlockReason.Inconsistent, "The persona scope has pending coordinator evidence."));
-        if (evidence.Candidates.Count > 0)
-        {
-            var candidate = evidence.Candidates[0];
-            throw FileMemoryStore.CreateDiscoveryRecoveryException(new RecoveryBlock(scope, candidate.EvidencePath,
-                candidate.Operation, candidate.OperationId, RecoveryBlockReason.Inconsistent,
-                "The persona scope has pending recovery evidence."));
         }
     }
 

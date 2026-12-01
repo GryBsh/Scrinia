@@ -249,6 +249,8 @@ internal static class SharedMemoryOperations
         {
             try
             {
+                if (retiredAuthoring)
+                    RetiredPersonaPolicy.VerifyOrdinaryLinkPeer(runtime.Store, lease.Admission, address, destination, ct);
                 LegacyPersonaInventory.VerifyNmpRecoveryBeforeDeletion(runtime.Store, lease.Admission,
                     includeCurrent, ct);
             }
