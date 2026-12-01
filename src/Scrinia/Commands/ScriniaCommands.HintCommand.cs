@@ -9,6 +9,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Scrinia.Core;
+using Scrinia.Services;
 using Scrinia.Core.Embeddings;
 using Scrinia.Core.Encoding;
 using Scrinia.Core.Models;
@@ -35,11 +36,11 @@ public partial class ScriniaCommands
         string? client = null,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
 
         // Disabled → silent zero. Single config flag so a user who finds the hint noisy
         // can shut it off without touching every agent CLI's hook config.
-        string? enabled = WorkspaceSetup.GetConfigValue("Scrinia:Hint:Enabled");
+        string? enabled = WorkspaceRuntimeFactory.GetConfigValue(root, "Scrinia:Hint:Enabled");
         if (enabled is not null && enabled.Equals("false", StringComparison.OrdinalIgnoreCase))
             return 0;
 
@@ -52,14 +53,14 @@ public partial class ScriniaCommands
 
         // Resolve thresholds from config with sane defaults.
         double minScore = HintCommand.DefaultMinScore;
-        string? cfgScore = WorkspaceSetup.GetConfigValue("Scrinia:Hint:MinScore");
+        string? cfgScore = WorkspaceRuntimeFactory.GetConfigValue(root, "Scrinia:Hint:MinScore");
         if (cfgScore is not null && double.TryParse(cfgScore,
                 System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
                 out double parsedScore))
             minScore = parsedScore;
 
         int minPromptChars = HintCommand.DefaultMinPromptChars;
-        string? cfgChars = WorkspaceSetup.GetConfigValue("Scrinia:Hint:MinPromptChars");
+        string? cfgChars = WorkspaceRuntimeFactory.GetConfigValue(root, "Scrinia:Hint:MinPromptChars");
         if (cfgChars is not null && int.TryParse(cfgChars, out int parsedChars) && parsedChars >= 0)
             minPromptChars = parsedChars;
 
@@ -67,12 +68,12 @@ public partial class ScriniaCommands
         // DiversityLambda picks the final TopK. λ=1 reverts to pre-MMR relevance-only
         // ordering; λ=0 is pure diversity (least similar to already-selected wins).
         int innerLimit = HintCommand.DefaultInnerLimit;
-        string? cfgInner = WorkspaceSetup.GetConfigValue("Scrinia:Hint:InnerLimit");
+        string? cfgInner = WorkspaceRuntimeFactory.GetConfigValue(root, "Scrinia:Hint:InnerLimit");
         if (cfgInner is not null && int.TryParse(cfgInner, out int parsedInner) && parsedInner >= 1)
             innerLimit = parsedInner;
 
         double diversityLambda = HintCommand.DefaultDiversityLambda;
-        string? cfgLambda = WorkspaceSetup.GetConfigValue("Scrinia:Hint:DiversityLambda");
+        string? cfgLambda = WorkspaceRuntimeFactory.GetConfigValue(root, "Scrinia:Hint:DiversityLambda");
         if (cfgLambda is not null && double.TryParse(cfgLambda,
                 System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
                 out double parsedLambda))
@@ -84,10 +85,8 @@ public partial class ScriniaCommands
         // failure or absent prompt key, use the raw stdin as the prompt verbatim.
         string actualPrompt = prompt ?? ExtractPromptFromStdin(await ReadAllStdinAsync(cancellationToken));
 
-        var store = MemoryStoreContext.Current
-            ?? throw new InvalidOperationException("Workspace store not configured. Call Configure first.");
-
-        var hint = new HintCommand(store);
+        await using var workspace = await OpenWorkspaceAsync(root, new(EnableEmbeddings: false), ct: cancellationToken);
+        var hint = new HintCommand(workspace.Services.Store);
         var result = hint.Compute(actualPrompt, minScore, minPromptChars,
             HintCommand.DefaultTopK, innerLimit, diversityLambda);
 

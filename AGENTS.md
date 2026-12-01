@@ -25,9 +25,9 @@ scrinia/
       IMemoryStore.cs             <- store interface (CRUD, search, list, scope routing)
       FileMemoryStore.cs          <- filesystem-backed implementation
       MemoryNaming.cs             <- topic classification + scope formatting
-      MemoryStoreContext.cs       <- AsyncLocal indirection (MCP tools read .Current)
+      MemoryStoreContext.cs       <- legacy ambient store access for parameterless MCP tools
       PathParser.cs / PathRouter.cs <- v2 path parsing + legacy fallback resolution
-      SessionBudget.cs            <- per-session token consumption tracking (AsyncLocal)
+      SessionBudget.cs            <- legacy adapter over session budget state
     Scrinia.Mcp/                  <- MCP tools library
       MemoryTools.cs              <- guide() + the per-verb memory tools (sealed partial)
       MemoryTools.Core.cs         <- ordinary memory storage and retrieval
@@ -39,7 +39,8 @@ scrinia/
     Scrinia/                      <- CLI + local stdio MCP server (net10.0 exe, AssemblyName: scri)
       Program.cs                  <- ConsoleAppFramework v5 host
       Commands/ScriniaCommands.cs <- CLI commands (serve, list, search, store, show, forget, append, copy, export, import, setup, config)
-      Commands/WorkspaceSetup.cs <- configures the local filesystem store per command, plugin discovery
+      Commands/WorkspaceSetup.cs <- workspace root resolution and legacy store adapter
+      Services/WorkspaceRuntime.cs <- owner of local command and stdio workspace services
     Scrinia.Plugin.Abstractions/  <- IScriniaPlugin + extension hooks
     Scrinia.Plugin.Embeddings/    <- optional Vulkan GPU plugin (LLamaSharp, GGUF model)
     Scrinia.Plugin.Embeddings.Cli/ <- MCP server plugin exe (stdio transport)
@@ -135,8 +136,11 @@ public interface IEncodingStrategy
 
 ### `IMemoryStore`
 
-The store abstraction. `FileMemoryStore` is the filesystem implementation. MCP tools dispatch through
-`MemoryStoreContext.Current`, an `AsyncLocal<IMemoryStore>` populated by the CLI during local workspace setup.
+`FileMemoryStore` implements the store abstraction. Each production command that needs workspace
+services opens one `WorkspaceRuntime`. Local stdio tools and resources borrow its fixed services
+and enter the foreground gate per request. CLI commands release their foreground leases before
+runtime shutdown, which stops maintenance, drains the workspace’s background operations and
+disposes owned resources. `MemoryStoreContext.Current` remains available to compatibility callers.
 
 Compaction requires `IAtomicMemoryCompactor`. `FileMemoryStore` reads, transforms, and replaces
 persistent content under the same workspace admission and scope lock. Ephemeral compaction uses
@@ -164,7 +168,7 @@ Memory paths are free-form. A small set has first-class behavior:
 
 ## Pitfalls to Avoid
 
-- Do not assume `MemoryStoreContext.Current` is always set — the AsyncLocal does not propagate across the .NET generic host's thread boundary in CLI mode. The CLI uses `*.Default` static fallbacks for `SearchContributorContext` and `MemoryEventSinkContext` to bridge that gap.
+- Pass runtime services explicitly to production CLI and MCP helpers. Keep root-only configuration and model preparation independent of store construction. The parameterless MCP tools and legacy static adapters still use ambient contexts.
 - Use source-generated JSON contexts (`ScriniaMcpJsonContext`, `CliJsonContext`, `ConfigJsonContext`, `PluginClientJsonContext`) — `JsonSerializer` reflection is incompatible with trimming.
 - `WithTools<T>()` registers ALL public methods on the type as MCP tools. Keep helper methods `internal` or `private`.
 - Skills load from disk overrides in `.scrinia/skills/`, then embedded built-ins only; legacy NMP/2 skill entries are not a lookup fallback. Appending to a built-in creates an override from its complete prompt, without repeating scaffold or consuming truncated display content.

@@ -19,7 +19,6 @@ public sealed class TrackingMigrateLegacySweepTests
             LegacyMergeRecognition.ScriniaMetaAttributeLine + "\n");
         string previousDirectory = Environment.CurrentDirectory;
         Environment.CurrentDirectory = scope.WorkspaceDir;
-        WorkspaceSetup.OverrideRoot(scope.WorkspaceDir);
         try
         {
             (await new TrackingCliCommands().MigrateLegacy("local")).Should().Be(0);
@@ -30,7 +29,6 @@ public sealed class TrackingMigrateLegacySweepTests
         finally
         {
             Environment.CurrentDirectory = previousDirectory;
-            WorkspaceSetup.OverrideRoot(null);
         }
     }
 }

@@ -44,12 +44,20 @@ internal static class WorkspaceRuntimeFactory
 
     internal static Task<WorkspaceRuntime> OpenAsync(string? workspaceRoot, WorkspaceRuntimeOptions options,
         WorkspaceRuntimeOverrides? overrides = null, CancellationToken ct = default) =>
-        OpenAsync(workspaceRoot, options, overrides,
-            static (root, ranker, group) => StoreFactory.Create(root, ranker, null, group), ct);
+        OpenAsync(workspaceRoot, options, overrides, prepareEmbeddings: null, ct);
+
+    internal static Task<WorkspaceRuntime> OpenAsync(string? workspaceRoot, WorkspaceRuntimeOptions options,
+        WorkspaceRuntimeOverrides? overrides, Func<IMemoryStore, CancellationToken, ValueTask<bool>>? prepareEmbeddings,
+        CancellationToken ct) => OpenAsync(workspaceRoot, options, overrides,
+            static (root, ranker, group) => StoreFactory.Create(root, ranker, null, group), prepareEmbeddings, ct);
+
+    internal static Task<WorkspaceRuntime> OpenAsync(string? workspaceRoot, WorkspaceRuntimeOptions options,
+        WorkspaceRuntimeOverrides? overrides, Func<string, RankerOptions, BackgroundWorkGroup, IMemoryStore> createStore,
+        CancellationToken ct = default) => OpenAsync(workspaceRoot, options, overrides, createStore, null, ct);
 
     internal static async Task<WorkspaceRuntime> OpenAsync(string? workspaceRoot, WorkspaceRuntimeOptions options,
         WorkspaceRuntimeOverrides? overrides, Func<string, RankerOptions, BackgroundWorkGroup, IMemoryStore> createStore,
-        CancellationToken ct = default)
+        Func<IMemoryStore, CancellationToken, ValueTask<bool>>? prepareEmbeddings, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         string root = WorkspaceRoot.Resolve(workspaceRoot, Directory.GetCurrentDirectory());
@@ -82,7 +90,8 @@ internal static class WorkspaceRuntimeFactory
             owned.Transfer(overrides?.SearchContributor);
             owned.Transfer(overrides?.EventSink);
             EmbeddingSession? embeddings = null;
-            if (options.EnableEmbeddings)
+            if (options.EnableEmbeddings &&
+                (prepareEmbeddings is null || await prepareEmbeddings(store, ct).ConfigureAwait(false)))
             {
                 embeddings = await EmbeddingSession.CreateForRuntimeAsync(root, store, Resolve, overrides,
                     logger, ct).ConfigureAwait(false);

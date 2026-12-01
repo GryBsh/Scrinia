@@ -547,34 +547,22 @@ version restored by hand arrives with the keywords, attributes and drift baselin
 time. Recovery is still manual and unassisted: no CLI verb, MCP tool, or code path reads
 `versions/` back. See [Version retention](../troubleshooting.md#version-retention).
 
-## MemoryStoreContext
+## Workspace services and operation lifetime
 
-AsyncLocal-based dispatch for routing operations to the correct store:
+`WorkspaceServices` contains fixed references to the store, search and entity contributors, event
+sink, candidate options, session budget, background work group and operation gate. These types live
+in Core. The CLI constructs and owns them. Core has no dependency on the CLI or its host container.
 
-```csharp
-public static class MemoryStoreContext
-{
-    public static IMemoryStore? Current { get; set; }  // AsyncLocal<IMemoryStore?>
-}
-```
+Injected MCP tools and memory resources enter the workspace operation gate per request. The gate
+links caller cancellation with workspace shutdown. Terminal cleanup waits for admitted requests
+and background work, including fact-sidecar flushes, before disposing their dependencies.
 
-Set at startup by the CLI. MCP tools read `Current` to find the active store.
+`SessionBudgetState` accumulates decoded characters per memory in the session. The reported token
+estimate divides character count by four. Each owned store also maintains its own ephemeral memories.
 
-## SessionBudget
-
-Tracks token consumption within a session:
-
-```csharp
-internal static class SessionBudget
-{
-    public static void RecordAccess(string memoryName, long charsLoaded);
-    public static long TotalCharsLoaded { get; }
-    public static int EstimatedTokensLoaded { get; }  // chars / 4
-    public static IReadOnlyDictionary<string, (long Chars, int EstTokens)> Breakdown { get; }
-}
-```
-
-Records are made when `show()` or `get_chunk()` decode memory content.
+`MemoryStoreContext.Current` and the static `SessionBudget` remain compatibility entry points.
+Parameterless MCP tools can use these ambient values. Production command and stdio instances use
+their workspace services directly.
 
 ## Extensibility Interfaces
 
@@ -604,9 +592,8 @@ never matches, and the entry-level key silently absorbs the lookup, so search ke
 quietly loses its chunk-level signal. Use `VectorScoreProjection.Project`, which owns the mapping
 from stored vectors to these keys, rather than composing them by hand.
 
-Dispatch via `SearchContributorContext`:
-- `.Current` (AsyncLocal): what a host serving concurrent callers would set per call
-- `.Default` (static): set at startup by the CLI, and what actually carries today
+The workspace runtime supplies the contributor to the CLI and MCP search pipeline.
+`SearchContributorContext` provides async-local and process-default access for compatibility callers.
 
 ### IMemoryEventSink
 
@@ -631,9 +618,8 @@ is the validated logical address passed through callbacks, while `ArtifactEntry.
 opaque, store-relative persistence key. Plugins pass the address back to `ReadArtifactAsync`; they
 must not interpret or concatenate an artifact key as a filesystem path.
 
-Dispatch via `MemoryEventSinkContext`:
-- `.Current` (AsyncLocal): per async flow
-- `.Default` (static): CLI fallback, and what actually carries today
+Writes await the event sink from the workspace services. `MemoryEventSinkContext` provides
+async-local and process-default access for compatibility callers.
 
 This is the MCP path hook mechanism. `IMemoryOperationHook` is the other one, and the rule that
 kept them apart still stands: a component registered as both must fire exactly once.

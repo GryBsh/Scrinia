@@ -33,8 +33,7 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
-        string root = WorkspaceSetup.Root;
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
 
         if (!Directory.Exists(Path.Combine(root, ".scrinia")))
         {
@@ -150,9 +149,8 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
-
-        string scriniaDir = Path.Combine(WorkspaceSetup.Root, ".scrinia");
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
+        string scriniaDir = Path.Combine(root, ".scrinia");
         string debounceFile = Path.Combine(scriniaDir, ".last-consolidation");
 
         // Hook-friendly debounce: hooks may fire on every event, but consolidation only earns
@@ -182,39 +180,33 @@ public partial class ScriniaCommands
             catch { /* corrupt debounce file → proceed */ }
         }
 
-        var allEntries = WorkspaceSetup.Store.ListScoped(null);
+        List<ScopedArtifact> allEntries = [];
+        List<ScopedArtifact> compactionCandidates = [];
+        ValueTask<bool> SelectCandidates(IMemoryStore store, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            allEntries = store.ListScoped(null);
+            var ageThreshold = DateTimeOffset.UtcNow.AddDays(-sessionAgeDays);
+            compactionCandidates = allEntries.Where(e => IsSessionScope(e.Scope) && e.Entry.ChunkCount > 1 &&
+                (e.Entry.UpdatedAt ?? e.Entry.CreatedAt) <= ageThreshold).ToList();
+            return ValueTask.FromResult(!dryRun && compactionCandidates.Count > 0);
+        }
+
+        await using var workspace = await OpenWorkspaceAsync(root, new(), prepareEmbeddings: SelectCandidates,
+            ct: cancellationToken);
         long totalBytes = allEntries.Sum(e => e.Entry.OriginalBytes);
         var now = DateTimeOffset.UtcNow;
-        int staleCount = allEntries.Count(e =>
-            AttributeReaders.GetReviewStatus(e.Entry.Attributes, now).IsStale);
-
-        // Compact old multi-chunk session entries. Sessions are append-only logs that accumulate
-        // chunks across a day's work; once a session is past its useful window, chunk-level
-        // search granularity stops earning its sidecar overhead. Single-chunk artifacts still
-        // search fine via entry-level keywords and TF.
-        var ageThreshold = DateTimeOffset.UtcNow.AddDays(-sessionAgeDays);
-        var compactionCandidates = allEntries
-            .Where(e => IsSessionScope(e.Scope))
-            .Where(e => e.Entry.ChunkCount > 1)
-            .Where(e => (e.Entry.UpdatedAt ?? e.Entry.CreatedAt) <= ageThreshold)
-            .ToList();
-
+        int staleCount = allEntries.Count(e => AttributeReaders.GetReviewStatus(e.Entry.Attributes, now).IsStale);
+        var store = workspace.Services.Store;
         var compacted = new List<string>();
         if (!dryRun)
         {
-            // Wire the embedding pipeline before compacting so the merged single-chunk entry
-            // can be re-embedded through the same event-sink path a normal store/append uses —
-            // otherwise vectors stay keyed to the pre-compaction chunk layout (stale/orphaned).
-            IMemoryStore store = WorkspaceSetup.Store;
-            if (compactionCandidates.Count > 0)
-                await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
-
             foreach (var item in compactionCandidates)
             {
                 try
                 {
-                    await CompactEntryToSingleChunk(item, store, cancellationToken);
-                    compacted.Add(WorkspaceSetup.Store.FormatQualifiedName(item.Scope, item.Entry.Name));
+                    await CompactEntryToSingleChunk(item, store, workspace.Services.EventSink, workspace.Token);
+                    compacted.Add(store.FormatQualifiedName(item.Scope, item.Entry.Name));
                 }
                 catch (Exception ex)
                 {
@@ -251,7 +243,7 @@ public partial class ScriniaCommands
         {
             string verb = dryRun ? "would compact" : "compacted";
             sb.AppendLine($"[green]{verb} {compactionCandidates.Count} multi-chunk session{(compactionCandidates.Count == 1 ? "" : "s")} older than {sessionAgeDays}d[/]");
-            foreach (var name in (dryRun ? compactionCandidates.Select(c => WorkspaceSetup.Store.FormatQualifiedName(c.Scope, c.Entry.Name)) : compacted).Take(10))
+            foreach (var name in (dryRun ? compactionCandidates.Select(c => store.FormatQualifiedName(c.Scope, c.Entry.Name)) : compacted).Take(10))
                 sb.AppendLine($"  [dim]•[/] {Markup.Escape(name)}");
             int total = dryRun ? compactionCandidates.Count : compacted.Count;
             if (total > 10)
@@ -287,7 +279,11 @@ public partial class ScriniaCommands
     /// <remarks>Internal (rather than private) so tests can exercise the re-embed wiring directly
     // without going through <c>EmbeddingsHost.LoadPluginsAsync</c>'s real provider discovery,
     /// which is environment-dependent (model files may or may not be present on disk).</remarks>
-    internal static async Task CompactEntryToSingleChunk(ScopedArtifact item, IMemoryStore store, CancellationToken ct)
+    internal static Task CompactEntryToSingleChunk(ScopedArtifact item, IMemoryStore store, CancellationToken ct) =>
+        CompactEntryToSingleChunk(item, store, MemoryEventSinkContext.Current, ct);
+
+    private static async Task CompactEntryToSingleChunk(ScopedArtifact item, IMemoryStore store,
+        IMemoryEventSink? sink, CancellationToken ct)
     {
         string subject = item.Entry.Address.Value[(item.Entry.Address.Value.LastIndexOf('/') + 1)..];
         MemoryAddress resolvedAddress = MemoryAddress.Parse(item.Scope.Equals("local", StringComparison.OrdinalIgnoreCase)
@@ -326,7 +322,6 @@ public partial class ScriniaCommands
         // vectors are cleared and the merged single chunk gets a fresh vector. If no sink is
         // wired (embeddings unavailable in this process), there's nothing to clear or rebuild —
         // a subsequent `scri reindex` will repopulate.
-        var sink = MemoryEventSinkContext.Current;
         if (sink is not null)
         {
             try
@@ -347,16 +342,16 @@ public partial class ScriniaCommands
     /// <param name="skipBackup">Skip the timestamped .scrinia/ backup (backup runs by default).</param>
     /// <param name="json">Emit a machine-readable summary.</param>
     [Command("migrate_attributes")]
-    public Task<int> MigrateAttributes(
+    public async Task<int> MigrateAttributes(
         string? workspaceRoot = null, bool dryRun = false, bool skipBackup = false, bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
-        if (MemoryStoreContext.Current is not FileMemoryStore store)
+        await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(EnableEmbeddings: false), ct: cancellationToken);
+        if (workspace.Services.Store is not FileMemoryStore store)
             throw new InvalidOperationException("MigrateAttributes requires a file-backed workspace store.");
 
         if (!skipBackup && !dryRun)
-            BackupScriniaDir(WorkspaceSetup.Root);
+            BackupScriniaDir(workspace.Runtime.Root);
 
         int lastDone = -1;
         var summary = AttributeMigration.MigrateStore(store, dryRun, (done, total) =>
@@ -379,6 +374,6 @@ public partial class ScriniaCommands
                 $"[bold]migrate_attributes{(dryRun ? " (dry-run)" : "")}[/] — {summary.Migrated} of {summary.Total} memories forward-filled ({summary.Skipped} already current).");
         }
 
-        return Task.FromResult(0);
+        return 0;
     }
 }

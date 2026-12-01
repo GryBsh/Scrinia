@@ -49,14 +49,14 @@ public sealed class TrackingCliCommands
 {
     public int Status(bool json = false)
     {
-        WorkspaceSetup.Configure(null);
+        string root = WorkspaceSetup.ResolveRoot();
         string? envSingle = Environment.GetEnvironmentVariable(EffectivePolicy.EnvSingle);
         string? envDouble = Environment.GetEnvironmentVariable(EffectivePolicy.EnvDouble);
-        LegacyFilesystemObservation observation = new LegacyMigrationService().Inspect(WorkspaceSetup.Root, envSingle, envDouble);
+        LegacyFilesystemObservation observation = new LegacyMigrationService().Inspect(root, envSingle, envDouble);
         string state = observation.State == LegacyMigrationState.Fresh ? "fresh-default-local" : observation.State.ToString().ToLowerInvariant();
         ConfigurationJsonResult output = observation.ErrorCode == ConfigurationErrorCode.None
             ? ConfigurationJsonResult.Success("tracking status", false, tracking: state, state: state,
-                gitCommands: TrackingCommands.InspectionArgv(WorkspaceSetup.Root))
+                gitCommands: TrackingCommands.InspectionArgv(root))
             : ConfigurationJsonResult.Failure("tracking status", observation.ErrorCode);
         return Render(output, json, (int)observation.ExitClass);
     }
@@ -66,20 +66,20 @@ public sealed class TrackingCliCommands
 
     private static int Apply(string value, bool migrate, bool json)
     {
-        WorkspaceSetup.Configure(null);
+        string root = WorkspaceSetup.ResolveRoot();
         if (!TrackingCommands.TryParseTarget(value, out TrackingPolicy policy))
             return Render(ConfigurationJsonResult.Failure(migrate ? "tracking migrate-legacy" : "tracking set", ConfigurationErrorCode.CliInvalidArgument), json, 2);
         string? envSingle = Environment.GetEnvironmentVariable(EffectivePolicy.EnvSingle);
         string? envDouble = Environment.GetEnvironmentVariable(EffectivePolicy.EnvDouble);
         var service = new LegacyMigrationService();
         LegacyMigrationResult result = migrate
-            ? service.Migrate(WorkspaceSetup.Root, policy, envSingle, envDouble)
-            : service.Set(WorkspaceSetup.Root, policy, envSingle, envDouble);
+            ? service.Migrate(root, policy, envSingle, envDouble)
+            : service.Set(root, policy, envSingle, envDouble);
         string command = migrate ? "tracking migrate-legacy" : "tracking set";
         ConfigurationJsonResult output = result.ErrorCode == ConfigurationErrorCode.None
             ? ConfigurationJsonResult.Success(command, result.Changed, tracking: policy.ToString().ToLowerInvariant(),
                 state: policy.ToString().ToLowerInvariant(), warnings: result.Warnings,
-                gitCommands: TrackingCommands.InspectionArgv(WorkspaceSetup.Root))
+                gitCommands: TrackingCommands.InspectionArgv(root))
             : ConfigurationJsonResult.Failure(command, result.ErrorCode, result.Exception?.Message);
 
         return Render(output, json, (int)result.ExitClass);

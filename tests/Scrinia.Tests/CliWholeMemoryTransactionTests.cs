@@ -1,3 +1,4 @@
+using Scrinia.Core.Embeddings;
 using System.Text.Json;
 using FluentAssertions;
 using Scrinia.Commands;
@@ -123,7 +124,7 @@ public sealed class CliWholeMemoryTransactionTests
     public async Task CompactLockTimeoutUsesDurableErrorEnvelopeAndExitOne()
     {
         using var scope = new TestHelpers.StoreScope();
-        using var provider = EmbeddingsHost.OverrideEmbeddingProviderForTest(null);
+        using var provider = new NullEmbeddingProvider();
         var store = (FileMemoryStore)TestHelpers.Store;
         await new ScriniaMcpTools().MemoryRemember("/cli/locked", ["one", "two"], description: "one");
         using FileLock held = FileLock.AcquireExclusive(
@@ -134,7 +135,7 @@ public sealed class CliWholeMemoryTransactionTests
         try
         {
             Console.SetOut(output);
-            int exit = await new ScriniaCommands().Compact(
+            int exit = await new ScriniaCommands { RuntimeOverrides = new(Provider: new(provider)) }.Compact(
                 "/cli/locked", workspaceRoot: scope.WorkspaceDir, json: true);
 
             exit.Should().Be(1);

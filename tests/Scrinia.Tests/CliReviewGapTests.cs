@@ -43,11 +43,11 @@ public sealed class CliReviewGapTests
     public async Task StoreJsonReturnsCommittedIdentity(string address)
     {
         using var scope = new TestHelpers.StoreScope();
-        using var provider = EmbeddingsHost.OverrideEmbeddingProviderForTest(null);
+        using var provider = new NullEmbeddingProvider();
         string input = Path.Combine(scope.TempDir, "input.txt");
         await File.WriteAllTextAsync(input, "body");
         var (exit, json) = await RunJsonAsync(() =>
-            new ScriniaCommands().Store(address, input, scope.WorkspaceDir, json: true));
+            new ScriniaCommands { RuntimeOverrides = new(Provider: new(provider)) }.Store(address, input, scope.WorkspaceDir, json: true));
         exit.Should().Be(0);
         var output = JsonSerializer.Deserialize(json, CliJsonContext.Default.CliStoreOutput)!;
         output.Name.Should().Be(address);
@@ -167,10 +167,10 @@ public sealed class CliReviewGapTests
     public async Task Reindex_JsonSerializesTheRevisedGeneratedSchema()
     {
         using var scope = new TestHelpers.StoreScope();
-        using var provider = EmbeddingsHost.OverrideEmbeddingProviderForTest(new TestEmbeddingProvider());
+        using var provider = new TestEmbeddingProvider();
 
         var (exit, json) = await RunJsonAsync(() =>
-            new ScriniaCommands().Reindex(scope.WorkspaceDir, json: true));
+            new ScriniaCommands { RuntimeOverrides = new(Provider: new(provider)) }.Reindex(scope.WorkspaceDir, json: true));
 
         exit.Should().Be(0);
         CliReindexOutput output = JsonSerializer.Deserialize(json, CliJsonContext.Default.CliReindexOutput)!;
@@ -187,10 +187,10 @@ public sealed class CliReviewGapTests
     public async Task Reindex_WithoutAnEmbeddingProvider_EmitsStructuredErrorAndExitsOne()
     {
         using var scope = new TestHelpers.StoreScope();
-        using var provider = EmbeddingsHost.OverrideEmbeddingProviderForTest(null);
+        using var provider = new NullEmbeddingProvider();
 
         var (exit, json) = await RunJsonAsync(() =>
-            new ScriniaCommands().Reindex(scope.WorkspaceDir, json: true));
+            new ScriniaCommands { RuntimeOverrides = new(Provider: new(provider)) }.Reindex(scope.WorkspaceDir, json: true));
 
         exit.Should().Be(1);
         JsonSerializer.Deserialize(json, CliJsonContext.Default.CliErrorOutput)!.Error

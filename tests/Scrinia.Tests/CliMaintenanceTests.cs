@@ -511,7 +511,7 @@ public sealed class CliMaintenanceTests
         string path = RepoPaths.Combine("src", "Scrinia", "Commands", "ScriniaCommands.Maintenance.cs");
         string source = File.ReadAllText(path);
 
-        Assert.Contains("WorkspaceSetup.Configure", source, StringComparison.Ordinal);
+        Assert.Contains("OpenWorkspaceAsync", source, StringComparison.Ordinal);
         Assert.Contains("MaintenanceRequest", source, StringComparison.Ordinal);
         Assert.Contains("MaintenanceContinuationSyntax", source, StringComparison.Ordinal);
         Assert.Equal(1, CountOccurrences(source, ".ExecuteAsync("));

@@ -25,32 +25,23 @@ public partial class ScriniaCommands
     /// <summary>Start the local MCP server over stdio.</summary>
     /// <param name="workspaceRoot">Workspace root for local memory store. Defaults to current working directory.</param>
     /// <param name="noAutoSetup">Skip the first-run embedding download; search falls back to BM25-only.</param>
-    public async Task<int> Serve(
+    public Task<int> Serve(
         string? workspaceRoot = null,
         bool noAutoSetup = false,
-        CancellationToken cancellationToken = default)
-    {
-        // Configure the single workspace-backed memory store used by the stdio server.
-        WorkspaceSetup.Configure(workspaceRoot);
-        OrphanStoreReporter.WarnOnOrphanStores(WorkspaceSetup.Root);
+        CancellationToken cancellationToken = default) =>
+        ServeCoreAsync(workspaceRoot, noAutoSetup, static builder => builder.WithStdioServerTransport(), cancellationToken);
 
-        // First-run convenience: if the embedding model isn't on disk yet, fetch it
-        // before the MCP server starts up. Writes status to stderr only — stdout is
-        // the JSON-RPC channel once the host begins. If download fails we degrade to
-        // BM25-only search rather than blocking startup.
+    internal async Task<int> ServeCoreAsync(string? workspaceRoot, bool noAutoSetup,
+        Func<IMcpServerBuilder, IMcpServerBuilder> configureTransport, CancellationToken cancellationToken)
+    {
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
+        OrphanStoreReporter.WarnOnOrphanStores(root);
         if (!noAutoSetup)
             await EnsureEmbeddingModelAsync(cancellationToken);
 
-        // Load CLI plugins (embeddings, etc.) — sets SearchContributorContext + MemoryEventSinkContext
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
-
-        // B5 bounded background adapter: one single-flight Core maintenance
-        // invocation via BackgroundWork.Fire. Scheduler shutdown is inner
-        // (close admission, cancel and await its active invocation here);
-        // the outer single global drain stays in Program.
-        // The adapter never drains unrelated work and never touches plugins.
-        // It is tracked on MaintenanceSchedulerHost so shutdown stays ordered.
-        MaintenanceSchedulerHost.StartMaintenanceScheduler(WorkspaceSetup.Root);
+        // The transport runs outside a foreground lease. Each tool and resource admits its own request.
+        await using var workspace = await OpenWorkspaceAsync(root, new(EnableMaintenance: true),
+            holdOperation: false, ct: cancellationToken);
 
         // Load host configuration once. Its default recursive reload watcher can
         // otherwise open unrelated files anywhere beneath the process directory.
@@ -64,38 +55,29 @@ public partial class ScriniaCommands
         // Register the MCP server with stdio transport and our tool classes. The server
         // `instructions` field is read as guidance by tools-only CLIs (Codex/Copilot); prompts and
         // resources surface on clients that support them (Claude Code, Gemini, OpenCode).
-        builder.Services
-            .AddMcpServer(options =>
+        builder.Services.AddSingleton(workspace.Services);
+        var server = builder.Services.AddMcpServer(options =>
+        {
+            options.ServerInstructions = ScriniaPrimer.McpInstructions;
+            options.ServerInfo = new()
             {
-                options.ServerInstructions = ScriniaPrimer.McpInstructions;
-                options.ServerInfo = new()
-                {
-                    Name = "scri",
-                    Version = typeof(ScriniaCommands).Assembly
-                        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-                        ?.InformationalVersion.Split('+')[0] ?? "unknown",
-                };
-            })
-            .WithStdioServerTransport()
+                Name = "scri",
+                Version = typeof(ScriniaCommands).Assembly
+                    .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+                    ?.InformationalVersion.Split('+')[0] ?? "unknown",
+            };
+        });
+        configureTransport(server)
             // Pass tool serializer options that source-gen the Dictionary<string,string[]> attribute params;
             // the trimmed single-file publish has no reflection fallback, so WithTools<>() would otherwise
             // throw NotSupportedException building the memory_* tools at startup.
-            .WithTools<ScriniaMcpTools>(ScriniaMcpTools.CreateToolSerializerOptions())
+            .WithTools<ScriniaMcpTools>(new ScriniaMcpTools(workspace.Services), ScriniaMcpTools.CreateToolSerializerOptions())
             .WithPrompts<ScriniaMcpPrompts>()
-            .WithResources<ScriniaMcpResources>();
+            .WithResources(new WorkspaceMemoryResources(workspace.Services));
 
+        // RunAsync stops and disposes the host before the command closes the workspace.
         var host = builder.Build();
-        try
-        {
-            await host.RunAsync(cancellationToken);
-            return 0;
-        }
-        finally
-        {
-            // Inner shutdown first: stop the bounded adapter (cancel and
-            // await its active invocation) before Program's outer global
-            // drain waits for unrelated background work.
-            await MaintenanceSchedulerHost.StopMaintenanceSchedulerAsync();
-        }
+        await host.RunAsync(cancellationToken);
+        return 0;
     }
 }

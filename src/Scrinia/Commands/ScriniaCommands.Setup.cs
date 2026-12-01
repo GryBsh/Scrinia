@@ -19,6 +19,8 @@ using Scrinia.Core.Search;
 using Scrinia.Commands.Hooks;
 using Spectre.Console;
 
+using Scrinia.Services;
+
 namespace Scrinia.Commands;
 
 public partial class ScriniaCommands
@@ -50,7 +52,8 @@ public partial class ScriniaCommands
         Func<CancellationToken, Task<bool>>? probeOllama = null,
         CancellationToken cancellationToken = default)
     {
-        string root = WorkspaceRoot.Resolve(workspaceRoot, Directory.GetCurrentDirectory());
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
+        string? Resolve(string key) => WorkspaceRuntimeFactory.GetConfigValue(root, key);
         if (embeddingsSource is not null && (hooks || uninstallHooks))
         {
             Console.Error.WriteLine("[scrinia:error] --embeddings-source cannot be combined with --hooks or --uninstall-hooks. Run setup and hook management separately.");
@@ -82,12 +85,11 @@ public partial class ScriniaCommands
         bool preparingModels = false;
         try
         {
-            WorkspaceSetup.Configure(workspaceRoot);
-            OrphanStoreReporter.WarnOnOrphanStores(WorkspaceSetup.Root);
+            OrphanStoreReporter.WarnOnOrphanStores(root);
             if (installed is not null)
             {
-                var conflict = EmbeddingsBundleSetup.ValidateEmbeddingsSelection(version);
-                string? selected = EmbeddingsHost.ResolveEmbeddingsPluginExe();
+                var conflict = EmbeddingsBundleSetup.ValidateEmbeddingsSelection(version, root);
+                string? selected = EmbeddingsHost.ResolveEmbeddingsPluginExe(Resolve);
                 string expected = Path.Combine(installed.Destination!, OperatingSystem.IsWindows() ? "scri-plugin-embeddings.exe" : "scri-plugin-embeddings");
                 if (conflict is not null || !string.Equals(selected, expected, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     return EmbeddingsBundleSetup.ReportFailure(installed with
@@ -99,18 +101,19 @@ public partial class ScriniaCommands
             }
 
             // Hook management remains a standalone operation, before model preparation.
-            if (uninstallHooks) return await UninstallHooksFlowAsync(project);
-            if (hooks) return await InstallHooksFlowAsync(project);
+            if (uninstallHooks) return await UninstallHooksFlowAsync(root, project);
+            if (hooks) return await InstallHooksFlowAsync(root, project);
 
             // Genuine legacy trees migrate independently of immutable bundle installation.
-            MigrateLegacyAssets(executableDirectory, UserHome.Resolve());
+            MigrateLegacyAssets(executableDirectory, UserHome.Resolve(), Resolve);
 
-            bool ollamaConfigured = !noOllama && await (probeOllama ?? TryConfigureOllamaAsync)(cancellationToken);
+            bool ollamaConfigured = !noOllama && (probeOllama is null
+                ? await TryConfigureOllamaAsync(root, cancellationToken) : await probeOllama(cancellationToken));
             if (ollamaConfigured)
             {
-                if (installed is not null && !string.Equals(WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:Provider"), "ollama", StringComparison.OrdinalIgnoreCase))
+                if (installed is not null && !string.Equals(Resolve("Scrinia:Embeddings:Provider"), "ollama", StringComparison.OrdinalIgnoreCase))
                     throw new ScriniaConfigurationException("The effective embeddings provider does not select the configured Ollama provider. Check Scrinia:Embeddings:Provider and its environment overrides.");
-                await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+                await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
                 AnsiConsole.WriteLine();
                 if (installed is not null)
                     Console.Error.WriteLine("[scrinia] Setup complete: embeddings plugin installed and Ollama configured. Local model downloads skipped. Run scri config to inspect or adjust settings.");
@@ -122,16 +125,17 @@ public partial class ScriniaCommands
             }
 
             // Clear stale Ollama settings when the local provider was chosen.
-            ClearStaleOllamaConfig(WorkspaceSetup.Root);
+            ClearStaleOllamaConfig(root);
             preparingModels = true;
-            await (prepareModels ?? PrepareLocalModelsAsync)(cancellationToken);
+            if (prepareModels is null) await PrepareLocalModelsAsync(Resolve, cancellationToken);
+            else await prepareModels(cancellationToken);
             preparingModels = false;
 
-            WorkspaceConfig.SetValue(WorkspaceSetup.Root, "Scrinia:Embeddings:Provider", "model2vec");
-            if (installed is not null && !string.Equals(WorkspaceSetup.GetConfigValue("Scrinia:Embeddings:Provider"), "model2vec", StringComparison.OrdinalIgnoreCase))
+            WorkspaceConfig.SetValue(root, "Scrinia:Embeddings:Provider", "model2vec");
+            if (installed is not null && !string.Equals(Resolve("Scrinia:Embeddings:Provider"), "model2vec", StringComparison.OrdinalIgnoreCase))
                 throw new ScriniaConfigurationException("The effective embeddings provider would bypass the selected plugin. Check Scrinia:Embeddings:Provider and its environment overrides.");
             AnsiConsole.WriteLine();
-            AnsiConsole.WriteLine(PrintMergeRemovedHint(WorkspaceSetup.Root));
+            AnsiConsole.WriteLine(PrintMergeRemovedHint(root));
             if (installed is not null)
                 Console.Error.WriteLine("[scrinia] Setup complete: embeddings plugin selected and local models prepared.");
             return 0;
@@ -150,7 +154,7 @@ public partial class ScriniaCommands
         }
     }
 
-    private static async Task PrepareLocalModelsAsync(CancellationToken cancellationToken)
+    private static async Task PrepareLocalModelsAsync(Func<string, string?> resolve, CancellationToken cancellationToken)
     {
         // ── Step 1: Built-in Model2Vec model (always) ──
         AnsiConsole.MarkupLine("[bold]Built-in embeddings (Model2Vec / MiniLM-L6-v2)[/]");
@@ -176,7 +180,7 @@ public partial class ScriniaCommands
         // The embeddings plugin is discovered only through the mandatory
         // SCRINIA_HOME/plugins/<plugin>/<version>/<rid>/ hierarchy — never the executable-relative
         // plugins tree a pre-SCRINIA_HOME package scanned, and never a flat fallback.
-        string? pluginExe = EmbeddingsHost.ResolveEmbeddingsPluginExe();
+        string? pluginExe = EmbeddingsHost.ResolveEmbeddingsPluginExe(resolve);
 
         if (pluginExe is not null)
         {
@@ -231,7 +235,10 @@ public partial class ScriniaCommands
     /// </summary>
     /// <param name="legacyRoot">The executable-relative asset source (the immutable tool package dir).</param>
     /// <param name="homeRoot">The resolved <c>SCRINIA_HOME</c> that owns all mutable runtime state.</param>
-    internal static void MigrateLegacyAssets(string legacyRoot, string homeRoot)
+    internal static void MigrateLegacyAssets(string legacyRoot, string homeRoot) =>
+        MigrateLegacyAssets(legacyRoot, homeRoot, WorkspaceSetup.GetConfigValue);
+
+    private static void MigrateLegacyAssets(string legacyRoot, string homeRoot, Func<string, string?> resolve)
     {
         // Canonicalize both ends up front: a non-absolute or unresolvable home can never be a
         // migration target, and canonicalizing the legacy source keeps the containment math honest.
@@ -251,7 +258,7 @@ public partial class ScriniaCommands
 
         // Version directories belong to immutable bundles. A bundle-only package is not a
         // legacy migration and must neither move its files nor create a migration marker.
-        string legacyPluginName = WorkspaceSetup.GetPluginName("plugins:embeddings", "scri-plugin-embeddings");
+        string legacyPluginName = resolve("plugins:embeddings") ?? "scri-plugin-embeddings";
         string? legacyPlugin = IsSafePathSegment(legacyPluginName)
             ? Path.Combine(canonicalLegacy, "plugins", legacyPluginName) : null;
         try
@@ -292,7 +299,7 @@ public partial class ScriniaCommands
         {
             try
             {
-                if (MigratePluginsTree(canonicalLegacy, canonicalHome))
+                if (MigratePluginsTree(canonicalLegacy, canonicalHome, resolve))
                     state = state with { Plugins = true };
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -334,13 +341,13 @@ public partial class ScriniaCommands
     /// relocated; a missing legacy dir, an unset version, or a traversal-bearing identity returns
     /// <c>false</c> without throwing.
     /// </summary>
-    private static bool MigratePluginsTree(string legacyRoot, string homeRoot)
+    private static bool MigratePluginsTree(string legacyRoot, string homeRoot, Func<string, string?> resolve)
     {
         string legacyPlugins = Path.Combine(legacyRoot, "plugins");
         if (!Directory.Exists(legacyPlugins)) return false;
 
-        string pluginName = WorkspaceSetup.GetPluginName("plugins:embeddings", "scri-plugin-embeddings");
-        string? version = WorkspaceSetup.GetConfigValue("plugins:embeddings:version");
+        string pluginName = resolve("plugins:embeddings") ?? "scri-plugin-embeddings";
+        string? version = resolve("plugins:embeddings:version");
         if (string.IsNullOrEmpty(version) || !IsSafePathSegment(pluginName) || !IsSafePathSegment(version))
         {
             // No configured version means no mandatory hierarchy to migrate into, and a traversal
@@ -453,7 +460,7 @@ public partial class ScriniaCommands
     /// or any required pull fails. All prompts default to safe values so an accidental Enter
     /// doesn't trigger a multi-GB download.
     /// </summary>
-    private static async Task<bool> TryConfigureOllamaAsync(CancellationToken ct)
+    private static async Task<bool> TryConfigureOllamaAsync(string root, CancellationToken ct)
     {
         AnsiConsole.WriteLine();
         AnsiConsole.MarkupLine("[bold]Ollama auto-detect[/]");
@@ -482,7 +489,6 @@ public partial class ScriniaCommands
         var pulledNames = new HashSet<string>(installed.Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
         var pulledEmbedding = installed.Where(m => OllamaSetup.LooksLikeEmbeddingModel(m.Name)).ToList();
 
-        string root = WorkspaceSetup.Root;
 
         // -- Embedding model selection --
         string? embeddingModel = await PromptForOllamaModelAsync(
@@ -756,8 +762,7 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
-        string root = WorkspaceSetup.Root;
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
 
         if (key is null)
         {
@@ -849,7 +854,7 @@ public partial class ScriniaCommands
         if (key.StartsWith("Scrinia:Embeddings:", StringComparison.OrdinalIgnoreCase))
         {
             bool providerSwitch = key.Equals("Scrinia:Embeddings:Provider", StringComparison.OrdinalIgnoreCase);
-            await TryReindexAfterConfigChangeAsync(providerSwitch, cancellationToken);
+            await TryReindexAfterConfigChangeAsync(root, providerSwitch, cancellationToken);
         }
 
         return 0;
@@ -878,21 +883,18 @@ public partial class ScriniaCommands
     /// <summary>
     /// Reload the active embedding pipeline against the just-written config and trigger a
     /// reindex. If <paramref name="forceReindex"/> is true (provider key changed), runs an
-    /// unconditional rebuild via <see cref="EmbeddingsHost.ForceReindexAsync"/> so the new
+    /// unconditional rebuild via <see cref="WorkspaceRuntime.ForceReindexAsync"/> so the new
     /// provider — including plugin-owned ones — gets a clean vector set. Otherwise relies on
-    /// the in-process signature-mismatch path inside <see cref="EmbeddingsHost.LoadPluginsAsync"/>.
+    /// the signature check during runtime initialization.
     /// Errors are surfaced as warnings so a reindex failure doesn't fail the config command itself.
     /// </summary>
-    private static async Task TryReindexAfterConfigChangeAsync(bool forceReindex, CancellationToken ct)
+    private async Task TryReindexAfterConfigChangeAsync(string root, bool forceReindex, CancellationToken ct)
     {
         try
         {
-            // Configure must have already run by the caller — workspace root and
-            // MemoryStoreContext.Current are populated.
-            await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, ct);
-
+            await using var workspace = await OpenWorkspaceAsync(root, new(), holdOperation: false, ct: ct);
             if (forceReindex)
-                await EmbeddingsHost.ForceReindexAsync(WorkspaceSetup.Root, ct);
+                await workspace.Runtime.ForceReindexAsync(ct);
         }
         catch (Exception ex)
         {
@@ -909,15 +911,8 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
-
-        // Wire the active embedding provider before forcing the rebuild. LoadPluginsAsync also
-        // runs the signature-mismatch auto-reindex (a no-op when signatures match), then we
-        // override with an unconditional pass so the command does what its name says even on
-        // a "vectors are stale, I just want them rebuilt" recovery flow.
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
-
-        var result = await EmbeddingsHost.ForceReindexAsync(WorkspaceSetup.Root, cancellationToken);
+        await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(), holdOperation: false, ct: cancellationToken);
+        var result = await workspace.Runtime.ForceReindexAsync(cancellationToken);
 
         if (result is null)
         {

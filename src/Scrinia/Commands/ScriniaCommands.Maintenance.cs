@@ -39,8 +39,6 @@ public partial class ScriniaCommands
 
         string[]? scopeList = MemoryNaming.SplitCommaSeparated(scopes);
 
-        WorkspaceSetup.Configure(workspaceRoot);
-
         MaintenanceRequest request;
         try
         {
@@ -55,12 +53,13 @@ public partial class ScriniaCommands
         MaintenanceResult result;
         try
         {
+            await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(EnableEmbeddings: false), ct: cancellationToken);
             MaintenanceServiceInvoker invoker = MaintenanceInvokerOverride.Value ?? InvokeMaintenanceCoreAsync;
             result = await invoker(
-                WorkspaceSetup.Store,
-                CoreWorkspaceConfig.Load(WorkspaceSetup.Root),
+                workspace.Services.Store,
+                CoreWorkspaceConfig.Load(workspace.Runtime.Root),
                 request,
-                cancellationToken).ConfigureAwait(false);
+                workspace.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

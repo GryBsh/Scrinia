@@ -309,7 +309,10 @@ public sealed class MaintenanceSchedulerTests
 
         string programSource = File.ReadAllText(
             Scrinia.TestDoubles.RepoPaths.Combine("src", "Scrinia", "Program.cs"));
-        Assert.Equal(1, CountOccurrences(programSource, "DrainAsync"));
+        Assert.DoesNotContain("DrainAsync", programSource, StringComparison.Ordinal);
+        string runtimeSource = File.ReadAllText(
+            Scrinia.TestDoubles.RepoPaths.Combine("src", "Scrinia", "Services", "WorkspaceRuntime.cs"));
+        Assert.Equal(1, CountOccurrences(runtimeSource, "Services.BackgroundWork.CompleteAsync("));
     }
 
     // ── Plugin independence ─────────────────────────────────────────────
@@ -350,13 +353,10 @@ public sealed class MaintenanceSchedulerTests
         string serveSource = File.ReadAllText(
             Scrinia.TestDoubles.RepoPaths.Combine("src", "Scrinia", "Commands", "ScriniaCommands.Serve.cs"));
 
-        Assert.Contains("StartMaintenanceScheduler", serveSource, StringComparison.Ordinal);
-        Assert.Contains("StopMaintenanceSchedulerAsync", serveSource, StringComparison.Ordinal);
-        Assert.Contains("try", serveSource, StringComparison.Ordinal);
-        Assert.Contains("finally", serveSource, StringComparison.Ordinal);
+        Assert.Contains("await using var workspace = await OpenWorkspaceAsync", serveSource, StringComparison.Ordinal);
+        Assert.Contains("EnableMaintenance: true", serveSource, StringComparison.Ordinal);
 
-        // Serve never enumerates, classifies, deletes, or drains: it only
-        // starts/stops the bounded adapter around the existing host run.
+        // The runtime owns the bounded scheduler. The transport only requests it at startup.
         foreach (string forbidden in new[]
         {
             "DrainAsync",

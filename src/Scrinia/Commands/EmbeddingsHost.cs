@@ -7,10 +7,8 @@ using Scrinia.Services;
 namespace Scrinia.Commands;
 
 /// <summary>
-/// Embeddings and plugin lifecycle for the CLI process. Extracted from the former
-/// <c>WorkspaceSetup</c> composition root so that type owns only workspace identity.
-/// All members take the workspace root explicitly rather than reading a process-wide
-/// accessor, which keeps the host independently testable.
+/// Root-bound provider configuration and plugin discovery for workspace runtimes.
+/// Compatibility loaders also publish the ambient contributors for legacy callers.
 /// </summary>
 internal static class EmbeddingsHost
 {

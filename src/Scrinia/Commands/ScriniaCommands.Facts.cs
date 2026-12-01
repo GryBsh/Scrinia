@@ -26,8 +26,7 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+        await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(), ct: cancellationToken);
 
         string normalizedOp = op.Trim().ToLowerInvariant();
         string? entity = normalizedOp == "profile" ? target : null;
@@ -42,10 +41,10 @@ public partial class ScriniaCommands
         McpResponse response;
         try
         {
-            response = await new ScriniaMcpTools().FactsResponse(
+            response = await new ScriniaMcpTools(workspace.Services).FactsResponse(
                 op, entity, entities, key,
                 MemoryNaming.SplitCommaSeparated(scopes), MemoryNaming.SplitCommaSeparated(excludeTopics),
-                limit, cancellationToken);
+                limit, workspace.Token);
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {

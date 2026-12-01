@@ -131,10 +131,10 @@ public partial class ScriniaCommands
     /// <param name="offset">Starting index for paginated output (0-based).</param>
     /// <param name="limit">Maximum entries to show (0 = unlimited).</param>
     /// <param name="json">Output as JSON instead of a table.</param>
-    public Task<int> List(string? workspaceRoot = null, string? scopes = null,
+    public async Task<int> List(string? workspaceRoot = null, string? scopes = null,
         bool summary = false, int offset = 0, int limit = 0, bool json = false)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(EnableEmbeddings: false));
 
         // Task 9, D-3: the CLI keeps a comma-separated `--scopes` argument on purpose — command-line
         // arguments are strings, and forcing repeated `--scopes` flags would be a worse CLI for no
@@ -143,15 +143,15 @@ public partial class ScriniaCommands
         List<ScopedArtifact> entries;
         try
         {
-            entries = WorkspaceSetup.Store.ListScoped(MemoryNaming.SplitCommaSeparated(scopes));
+            entries = workspace.Services.Store.ListScoped(MemoryNaming.SplitCommaSeparated(scopes));
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {
-            return Task.FromResult(EmitBundleFailure(exception, json, "list"));
+            return EmitBundleFailure(exception, json, "list");
         }
         catch (RestoreRecoveryException exception)
         {
-            return Task.FromResult(EmitRecoveryBlocked(exception, json, "list"));
+            return EmitRecoveryBlocked(exception, json, "list");
         }
         if (entries.Count == 0)
         {
@@ -159,7 +159,7 @@ public partial class ScriniaCommands
                 WriteJson(new CliListOutput([], 0, null), CliJsonContext.Default.CliListOutput);
             else
                 AnsiConsole.MarkupLine("[yellow]No memories stored.[/]");
-            return Task.FromResult(1);
+            return 1;
         }
 
         entries.Sort((a, b) => b.Entry.CreatedAt.CompareTo(a.Entry.CreatedAt));
@@ -171,7 +171,7 @@ public partial class ScriniaCommands
                 WriteJson(summaryData, CliJsonContext.Default.CliListSummaryOutput);
             else
                 AnsiConsole.Write(new Markup(summaryData.Rendered!));
-            return Task.FromResult(0);
+            return 0;
         }
 
         // Apply pagination
@@ -182,9 +182,9 @@ public partial class ScriniaCommands
         if (json)
         {
             var now = DateTimeOffset.UtcNow;
-            var items = entries.Select(item => BuildCliMemoryEntry(item, now)).ToArray();
+            var items = entries.Select(item => BuildCliMemoryEntry(item, now, workspace.Services.Store)).ToArray();
             WriteJson(new CliListOutput(items, total, null), CliJsonContext.Default.CliListOutput);
-            return Task.FromResult(0);
+            return 0;
         }
 
         if (offset > 0 || limit > 0)
@@ -207,7 +207,7 @@ public partial class ScriniaCommands
             var e = item.Entry;
             string name = item.Scope == "ephemeral"
                 ? $"~{e.Name}"
-                : WorkspaceSetup.Store.FormatQualifiedName(item.Scope, e.Name);
+                : workspace.Services.Store.FormatQualifiedName(item.Scope, e.Name);
 
             int estTokens = (int)(e.OriginalBytes / 4);
 
@@ -229,19 +229,19 @@ public partial class ScriniaCommands
         }
 
         AnsiConsole.Write(table);
-        return Task.FromResult(0);
+        return 0;
     }
 
     /// <summary>Builds the JSON <c>list</c> entry for one artifact, sourcing review status and
     /// description/preview from the attributes carriers (<c>Attributes</c>/<c>ContentPreview</c>)
     /// via <see cref="AttributeReaders"/>, and surfacing the raw <c>Attributes</c> dict
     /// verbatim.</summary>
-    internal static CliMemoryEntry BuildCliMemoryEntry(ScopedArtifact item, DateTimeOffset now)
+    internal static CliMemoryEntry BuildCliMemoryEntry(ScopedArtifact item, DateTimeOffset now, IMemoryStore? store = null)
     {
         var e = item.Entry;
         string name = item.Scope == "ephemeral"
             ? $"~{e.Name}"
-            : WorkspaceSetup.Store.FormatQualifiedName(item.Scope, e.Name);
+            : store?.FormatQualifiedName(item.Scope, e.Name) ?? MemoryNaming.FormatQualifiedName(item.Scope, e.Name);
         var st = AttributeReaders.GetReviewStatus(e.Attributes, now);
         return new CliMemoryEntry(
             name, e.ChunkCount, e.OriginalBytes, (int)(e.OriginalBytes / 4),
@@ -339,29 +339,27 @@ public partial class ScriniaCommands
         int limit = 20, string? context = null, string? excludeTopics = null, string? pathPrefix = null,
         bool json = false, CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+        await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(), ct: cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(pathPrefix) &&
             ScriniaMcpTools.TryParseLogicalAddress(pathPrefix, out MemoryAddress reservedAddress, out _))
         {
-            var reservedResponse = await new ReservedPathDispatcher(new ScriniaMcpTools()).DispatchAsync(
+            var reservedResponse = await new ReservedPathDispatcher(new ScriniaMcpTools(workspace.Services)).DispatchAsync(
                 ReservedPathOperation.Search, reservedAddress,
-                new ReservedPathRequest([query], null, false, false), cancellationToken);
+                new ReservedPathRequest([query], null, false, false), workspace.Token);
             if (reservedResponse is not null)
                 return EmitMcpResult(reservedResponse, json, "search");
         }
 
         // Route through the same scoring pipeline as the MCP `search` tool so the CLI ranks with
         // the embeddings + entity-graph contributors it just loaded (not BM25-only) and surfaces
-        // the same per-hit attributes/dates/anchors the tool does. MemoryStoreContext.Current is
-        // set by WorkspaceSetup.Configure above.
+        // the same per-hit attributes/dates/anchors the tool does.
         // Task 9, D-3: the CLI keeps comma-separated `--scopes`/`--exclude-topics` arguments on
         // purpose and splits at this boundary — see the matching comment on `List` above. A scope
         // name containing a comma is therefore unaddressable from `scri search`, unlike the MCP
         // `search` tool, which takes a real array.
         IReadOnlyList<SearchResult> matches;
-        var store = MemoryStoreContext.Current!;
+        var store = workspace.Services.Store;
         try
         {
             matches = (await SearchPipeline.ExecuteAsync(
@@ -373,11 +371,12 @@ public partial class ScriniaCommands
                     ExcludeTopics = MemoryNaming.SplitCommaSeparated(excludeTopics),
                     PathPrefix = pathPrefix,
                 },
-                SearchContributorContext.Current,
-                EntityGraphScoreContext.Current,
+                workspace.Services.SearchContributor,
+                workspace.Services.EntityContributor,
                 context,
                 surfaceEntityFacts: false,
-                cancellationToken)).Matches;
+                candidateOptions: workspace.Services.CandidateOptions,
+                ct: workspace.Token)).Matches;
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {
@@ -398,7 +397,7 @@ public partial class ScriniaCommands
 
         if (json)
         {
-            var results = matches.Select(BuildCliSearchResult).ToArray();
+            var results = matches.Select(match => BuildCliSearchResult(match, store)).ToArray();
             WriteJson(new CliSearchOutput(results, results.Length, query), CliJsonContext.Default.CliSearchOutput);
             return 0;
         }
@@ -414,7 +413,7 @@ public partial class ScriniaCommands
 
         foreach (var match in matches)
         {
-            var r = BuildCliSearchResult(match);
+            var r = BuildCliSearchResult(match, store);
             string name = match is ChunkEntryResult cr
                 ? $"{r.Name} [chunk {cr.Chunk.ChunkIndex}/{cr.TotalChunks}]"
                 : r.Name;
@@ -433,28 +432,34 @@ public partial class ScriniaCommands
     /// same per-hit attributes/dates/anchors the MCP <c>search</c> tool renders (finding: the CLI
     /// used to drop them). Chunk hits carry their parent entry's attributes/dates; topic hits carry
     /// none.</summary>
-    internal static CliSearchResult BuildCliSearchResult(SearchResult match) => match switch
+    internal static CliSearchResult BuildCliSearchResult(SearchResult match, IMemoryStore? store = null)
     {
-        ChunkEntryResult cr => new CliSearchResult("chunk",
-            cr.ParentItem.Scope == "ephemeral" ? $"~{cr.ParentItem.Entry.Name}" : WorkspaceSetup.Store.FormatQualifiedName(cr.ParentItem.Scope, cr.ParentItem.Entry.Name),
-            cr.Score, (int)(cr.ParentItem.Entry.OriginalBytes / cr.TotalChunks / 4),
-            cr.ContextPreview ?? cr.Chunk.ContentPreview ?? AttributeReaders.PreviewText(cr.ParentItem.Entry.ContentPreview),
-            cr.Chunk.ChunkIndex, cr.TotalChunks,
-            cr.ParentItem.Entry.Attributes,
-            cr.ParentItem.Entry.CreatedAt.ToString("o"), cr.ParentItem.Entry.UpdatedAt?.ToString("o"),
-            DisplayAnchorsOrNull(cr.ParentItem.Entry.Attributes)),
-        EntryResult er => new CliSearchResult("entry",
-            er.Item.Scope == "ephemeral" ? $"~{er.Item.Entry.Name}" : WorkspaceSetup.Store.FormatQualifiedName(er.Item.Scope, er.Item.Entry.Name),
-            er.Score, (int)(er.Item.Entry.OriginalBytes / 4),
-            er.ContextPreview ?? AttributeReaders.PreviewText(er.Item.Entry.ContentPreview), null, null,
-            er.Item.Entry.Attributes,
-            er.Item.Entry.CreatedAt.ToString("o"), er.Item.Entry.UpdatedAt?.ToString("o"),
-            DisplayAnchorsOrNull(er.Item.Entry.Attributes)),
-        TopicResult tr => new CliSearchResult("topic",
-            MemoryNaming.FormatScopeLabel(tr.Scope),
-            tr.Score, 0, tr.Description, null, null, null, null, null, null),
-        _ => new CliSearchResult("unknown", "", 0, 0, "", null, null, null, null, null, null),
-    };
+        string FormatName(ScopedArtifact item) => item.Scope == "ephemeral" ? $"~{item.Entry.Name}"
+            : store?.FormatQualifiedName(item.Scope, item.Entry.Name) ?? MemoryNaming.FormatQualifiedName(item.Scope, item.Entry.Name);
+
+        return match switch
+        {
+            ChunkEntryResult cr => new CliSearchResult("chunk",
+                FormatName(cr.ParentItem),
+                cr.Score, (int)(cr.ParentItem.Entry.OriginalBytes / cr.TotalChunks / 4),
+                cr.ContextPreview ?? cr.Chunk.ContentPreview ?? AttributeReaders.PreviewText(cr.ParentItem.Entry.ContentPreview),
+                cr.Chunk.ChunkIndex, cr.TotalChunks,
+                cr.ParentItem.Entry.Attributes,
+                cr.ParentItem.Entry.CreatedAt.ToString("o"), cr.ParentItem.Entry.UpdatedAt?.ToString("o"),
+                DisplayAnchorsOrNull(cr.ParentItem.Entry.Attributes)),
+            EntryResult er => new CliSearchResult("entry",
+                FormatName(er.Item),
+                er.Score, (int)(er.Item.Entry.OriginalBytes / 4),
+                er.ContextPreview ?? AttributeReaders.PreviewText(er.Item.Entry.ContentPreview), null, null,
+                er.Item.Entry.Attributes,
+                er.Item.Entry.CreatedAt.ToString("o"), er.Item.Entry.UpdatedAt?.ToString("o"),
+                DisplayAnchorsOrNull(er.Item.Entry.Attributes)),
+            TopicResult tr => new CliSearchResult("topic",
+                MemoryNaming.FormatScopeLabel(tr.Scope),
+                tr.Score, 0, tr.Description, null, null, null, null, null, null),
+            _ => new CliSearchResult("unknown", "", 0, 0, "", null, null, null, null, null, null),
+        };
+    }
 
     private static string[]? DisplayAnchorsOrNull(Dictionary<string, string[]>? attributes)
     {
@@ -492,10 +497,10 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
         if (!TryGetPersistentAddress(name, json, out MemoryAddress address)) return 1;
-        OrphanStoreReporter.WarnOnOrphanStores(WorkspaceSetup.Root);
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+        OrphanStoreReporter.WarnOnOrphanStores(root);
+        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
 
         string content;
         if (string.IsNullOrEmpty(file) || file == "-")
@@ -507,7 +512,7 @@ public partial class ScriniaCommands
                 AnsiConsole.MarkupLine("Usage: scri store <name> <file> or pipe content via stdin.");
                 return 1;
             }
-            content = await Console.In.ReadToEndAsync(cancellationToken);
+            content = await Console.In.ReadToEndAsync(workspace.Token);
         }
         else
         {
@@ -517,7 +522,7 @@ public partial class ScriniaCommands
                 AnsiConsole.MarkupLine($"[red]Error:[/] File not found: {Markup.Escape(file)}");
                 return 1;
             }
-            content = await File.ReadAllTextAsync(file, cancellationToken);
+            content = await File.ReadAllTextAsync(file, workspace.Token);
         }
 
         string[]? tagArray = tags?
@@ -525,15 +530,15 @@ public partial class ScriniaCommands
         string[]? keywordArray = keywords?
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        var tools = new ScriniaMcpTools();
+        var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
         try
         {
             response = await new ReservedPathDispatcher(tools).DispatchAsync(
                 ReservedPathOperation.Write, address,
-                new ReservedPathRequest([content], null, false, false), cancellationToken)
+                new ReservedPathRequest([content], null, false, false), workspace.Token)
                 ?? await tools.Remember([content], address, description ?? "", tagArray,
-                keywordArray, reviewAfter: reviewAfter, reviewWhen: reviewWhen, cancellationToken: cancellationToken);
+                keywordArray, reviewAfter: reviewAfter, reviewWhen: reviewWhen, cancellationToken: workspace.Token);
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {
@@ -591,17 +596,17 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(EnableEmbeddings: false), ct: cancellationToken);
         if (!TryGetPersistentAddress(name, json, out MemoryAddress address)) return 1;
 
-        var tools = new ScriniaMcpTools();
+        var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
         try
         {
             response = await new ReservedPathDispatcher(tools).DispatchAsync(
                 ReservedPathOperation.Read, address,
-                new ReservedPathRequest(null, null, false, false), cancellationToken)
-                ?? await tools.Recall(address, cancellationToken: cancellationToken);
+                new ReservedPathRequest(null, null, false, false), workspace.Token)
+                ?? await tools.Recall(address, cancellationToken: workspace.Token);
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {
@@ -632,7 +637,7 @@ public partial class ScriniaCommands
 
         if (!string.IsNullOrEmpty(output))
         {
-            await File.WriteAllTextAsync(output, result, cancellationToken);
+            await File.WriteAllTextAsync(output, result, workspace.Token);
             AnsiConsole.MarkupLine($"[green]Written to {Markup.Escape(output)}[/]");
         }
         else
@@ -653,19 +658,19 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
         if (!TryGetPersistentAddress(name, json, out MemoryAddress address)) return 1;
-        OrphanStoreReporter.WarnOnOrphanStores(WorkspaceSetup.Root);
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+        OrphanStoreReporter.WarnOnOrphanStores(root);
+        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
 
-        var tools = new ScriniaMcpTools();
+        var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
         try
         {
             response = await new ReservedPathDispatcher(tools).DispatchAsync(
                 ReservedPathOperation.Delete, address,
-                new ReservedPathRequest(null, null, false, false), cancellationToken)
-                ?? await tools.Forget(address, cancellationToken);
+                new ReservedPathRequest(null, null, false, false), workspace.Token)
+                ?? await tools.Forget(address, workspace.Token);
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {
@@ -706,10 +711,10 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
         if (!TryGetPersistentAddress(name, json, out MemoryAddress address)) return 1;
-        OrphanStoreReporter.WarnOnOrphanStores(WorkspaceSetup.Root);
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+        OrphanStoreReporter.WarnOnOrphanStores(root);
+        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
 
         string content;
         if (string.IsNullOrEmpty(file) || file == "-")
@@ -721,7 +726,7 @@ public partial class ScriniaCommands
                 AnsiConsole.MarkupLine("Usage: scri append <name> <file> or pipe content via stdin.");
                 return 1;
             }
-            content = await Console.In.ReadToEndAsync(cancellationToken);
+            content = await Console.In.ReadToEndAsync(workspace.Token);
         }
         else
         {
@@ -731,17 +736,17 @@ public partial class ScriniaCommands
                 AnsiConsole.MarkupLine($"[red]Error:[/] File not found: {Markup.Escape(file)}");
                 return 1;
             }
-            content = await File.ReadAllTextAsync(file, cancellationToken);
+            content = await File.ReadAllTextAsync(file, workspace.Token);
         }
 
-        var tools = new ScriniaMcpTools();
+        var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
         try
         {
             response = await new ReservedPathDispatcher(tools).DispatchAsync(
                 ReservedPathOperation.Append, address,
-                new ReservedPathRequest([content], null, false, false), cancellationToken)
-                ?? await tools.Append(content, address, cancellationToken: cancellationToken);
+                new ReservedPathRequest([content], null, false, false), workspace.Token)
+                ?? await tools.Append(content, address, cancellationToken: workspace.Token);
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {
@@ -768,19 +773,19 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
         if (!TryGetPersistentAddress(name, json, out MemoryAddress address)) return 1;
-        OrphanStoreReporter.WarnOnOrphanStores(WorkspaceSetup.Root);
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+        OrphanStoreReporter.WarnOnOrphanStores(root);
+        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
 
-        var tools = new ScriniaMcpTools();
+        var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
         try
         {
             response = await new ReservedPathDispatcher(tools).DispatchAsync(
                 ReservedPathOperation.Compact, address,
-                new ReservedPathRequest(null, null, false, false), cancellationToken)
-                ?? await tools.Compact(address, keepRecent, cancellationToken);
+                new ReservedPathRequest(null, null, false, false), workspace.Token)
+                ?? await tools.Compact(address, keepRecent, workspace.Token);
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {
@@ -807,17 +812,17 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
         if (!TryGetPersistentAddress(from, json, out MemoryAddress fromAddress)) return 1;
         if (!TryGetPersistentAddress(to, json, out MemoryAddress toAddress)) return 1;
-        OrphanStoreReporter.WarnOnOrphanStores(WorkspaceSetup.Root);
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+        OrphanStoreReporter.WarnOnOrphanStores(root);
+        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
 
-        var tools = new ScriniaMcpTools();
+        var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
         try
         {
-            response = await tools.Link(fromAddress, toAddress, reason, cancellationToken);
+            response = await tools.Link(fromAddress, toAddress, reason, workspace.Token);
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {

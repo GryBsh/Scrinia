@@ -5,8 +5,7 @@ using CoreWorkspaceConfig = Scrinia.Core.Configuration.WorkspaceConfig;
 namespace Scrinia.Commands;
 
 /// <summary>
-/// Bounded background maintenance lifecycle for the CLI process. Extracted from the former
-/// <c>WorkspaceSetup</c> composition root so that type owns only workspace identity.
+/// Constructs runtime-owned maintenance schedulers and maintains the legacy ambient adapter.
 /// </summary>
 internal static class MaintenanceSchedulerHost
 {
@@ -15,8 +14,7 @@ internal static class MaintenanceSchedulerHost
     /// <summary>
     /// The active bounded background maintenance adapter, if one was started
     /// for this process. Owned by <see cref="StartMaintenanceScheduler"/> and
-    /// <see cref="StopMaintenanceSchedulerAsync"/>; the single global
-    /// background-work drain stays in <c>Program</c>.
+    /// <see cref="StopMaintenanceSchedulerAsync"/> for compatibility callers.
     /// </summary>
     internal static MaintenanceScheduler? ActiveMaintenanceScheduler => _maintenanceScheduler;
 
@@ -47,8 +45,7 @@ internal static class MaintenanceSchedulerHost
     /// <summary>
     /// Stops the active background adapter inner-first (close admission,
     /// cancel and await its active invocation), then disposes it. Never
-    /// drains unrelated global work — the outer global drain stays in
-    /// <c>Program</c>.
+    /// drains unrelated global work.
     /// </summary>
     internal static async Task StopMaintenanceSchedulerAsync()
     {

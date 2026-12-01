@@ -25,10 +25,10 @@ public partial class ScriniaCommands
     /// user-authored hooks in the target config files are preserved (we own only blocks
     /// marked with our sentinel). Invoked by <c>scri setup --hooks</c>.
     /// </summary>
-    private static async Task<int> InstallHooksFlowAsync(bool project)
+    private static async Task<int> InstallHooksFlowAsync(string root, bool project)
     {
         var scope = project ? HookScope.Project : HookScope.User;
-        string? hookWorkspaceRoot = scope == HookScope.Project ? WorkspaceSetup.Root : null;
+        string? hookWorkspaceRoot = scope == HookScope.Project ? root : null;
 
         AnsiConsole.MarkupLine($"[bold]Agent CLI hooks ({scope})[/]");
         AnsiConsole.MarkupLine(
@@ -40,7 +40,7 @@ public partial class ScriniaCommands
         AnsiConsole.MarkupLine("[bold]Workspace artifacts[/]");
         AnsiConsole.MarkupLine(
             "  [dim]AGENTS.md baseline, CLAUDE.md → @AGENTS.md, OpenCode plugin (workspace-rooted).[/]");
-        int artifacts = await AgentArtifactSetup.InstallAsync(WorkspaceSetup.Root);
+        int artifacts = await AgentArtifactSetup.InstallAsync(root);
 
         if (configured == 0 && artifacts == 0)
         {
@@ -56,16 +56,16 @@ public partial class ScriniaCommands
     }
 
     /// <summary>Removes scrinia-managed hooks and workspace artifacts at the chosen scope.</summary>
-    private static async Task<int> UninstallHooksFlowAsync(bool project)
+    private static async Task<int> UninstallHooksFlowAsync(string root, bool project)
     {
         var scope = project ? HookScope.Project : HookScope.User;
-        string? workspaceRoot = scope == HookScope.Project ? WorkspaceSetup.Root : null;
+        string? workspaceRoot = scope == HookScope.Project ? root : null;
 
         AnsiConsole.MarkupLine($"[bold]Removing scrinia hooks ({scope})[/]");
         int removed = await AgentHookSetup.UninstallAsync(scope, workspaceRoot);
 
         AnsiConsole.MarkupLine("[bold]Removing scrinia workspace artifacts[/]");
-        int artifactsRemoved = await AgentArtifactSetup.UninstallAsync(WorkspaceSetup.Root);
+        int artifactsRemoved = await AgentArtifactSetup.UninstallAsync(root);
 
         if (removed == 0 && artifactsRemoved == 0)
         {

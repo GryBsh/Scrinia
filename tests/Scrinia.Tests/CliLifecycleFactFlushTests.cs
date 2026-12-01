@@ -1,4 +1,6 @@
 using FluentAssertions;
+using Scrinia.Commands;
+using Scrinia.Core.Embeddings;
 using Scrinia.Core;
 using Scrinia.Core.Models;
 using Scrinia.Core.Search;
@@ -10,19 +12,20 @@ namespace Scrinia.Tests;
 public sealed class CliLifecycleFactFlushTests
 {
     [Fact]
-    public async Task OneShotProcessDrain_FlushesDirtyFactSidecarBeforeExit()
+    public async Task ShortCommand_FlushesBeforeOwnedStoreDisposal()
     {
         using var scope = new TestHelpers.StoreScope();
         var store = (FileMemoryStore)MemoryStoreContext.Current!;
         store.Upsert(Entry("one-shot", "cli"), "local");
-        _ = store.GetEntityFactStore();
-
         string factsPath = Path.Combine(store.GetStoreDirForScope("local"), "facts.json");
         File.Exists(factsPath).Should().BeFalse();
+        using var offline = new NullEmbeddingProvider();
+        var command = new ScriniaCommands { RuntimeOverrides = new(Provider: new(offline)) };
 
-        (await BackgroundWork.DrainAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
+        (await command.Facts("entities", workspaceRoot: scope.WorkspaceDir, json: true)).Should().Be(0);
+
         File.Exists(factsPath).Should().BeTrue();
-        store.HasDirtyFactCache.Should().BeFalse();
+        File.ReadAllText(factsPath).Should().Contain("cli");
     }
 
     [Fact]

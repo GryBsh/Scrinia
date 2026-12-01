@@ -23,9 +23,9 @@ public sealed class SharedEnableCommands
 
     private static SharedBaseOperations Operations()
     {
-        WorkspaceSetup.Configure(null);
+        string root = WorkspaceSetup.ResolveRoot();
         string home = UserHome.Resolve();
-        return new SharedBaseOperations(new SharedBaseRegistry(home, WorkspaceSetup.Root), home, WorkspaceSetup.Root);
+        return new SharedBaseOperations(new SharedBaseRegistry(home, root), home, root);
     }
 
     internal static int Render(string command, SharedBaseResult result, bool json)

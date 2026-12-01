@@ -14,12 +14,54 @@ using Scrinia.Core.Models;
 using Scrinia.Core.Search;
 using Scrinia.Commands.Hooks;
 using Scrinia.Mcp;
+using Scrinia.Services;
 using Spectre.Console;
 
 namespace Scrinia.Commands;
 
 public partial class ScriniaCommands
 {
+    internal WorkspaceRuntimeOverrides? RuntimeOverrides { get; init; }
+
+    private async Task<CommandWorkspace> OpenWorkspaceAsync(string? root, WorkspaceRuntimeOptions options,
+        bool holdOperation = true, Func<IMemoryStore, CancellationToken, ValueTask<bool>>? prepareEmbeddings = null,
+        CancellationToken ct = default)
+    {
+        var runtime = await WorkspaceRuntimeFactory.OpenAsync(root, options, RuntimeOverrides, prepareEmbeddings, ct);
+        try
+        {
+            return new CommandWorkspace(runtime, holdOperation ? runtime.Services.Operations.Enter(ct) : null);
+        }
+        catch
+        {
+            await CloseRuntimeAsync(runtime);
+            throw;
+        }
+    }
+
+    private sealed class CommandWorkspace(WorkspaceRuntime runtime, WorkspaceOperationLease? operation) : IAsyncDisposable
+    {
+        internal WorkspaceRuntime Runtime => runtime;
+        internal WorkspaceServices Services => runtime.Services;
+        internal CancellationToken Token => operation?.CancellationToken ??
+            throw new InvalidOperationException("This workspace admits operations individually.");
+
+        public async ValueTask DisposeAsync()
+        {
+            operation?.Dispose();
+            await CloseRuntimeAsync(runtime);
+        }
+    }
+
+    private static async Task CloseRuntimeAsync(WorkspaceRuntime runtime)
+    {
+        var result = await runtime.ShutdownAsync(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2));
+        if (!result.Completed)
+            Console.Error.WriteLine(
+                "[scrinia:warn] Background and derived-cache work did not finish within 10s and was cancelled. " +
+                "Authoritative memories are preserved; semantic indexes and facts caches may rebuild on the next write or `scri reindex`.");
+    }
+
     private static void WriteJson<T>(T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
     {
         Console.Write(JsonSerializer.Serialize(value, typeInfo));
@@ -288,36 +330,23 @@ public partial class ScriniaCommands
 
     /// <summary>Print the embedded agent guide.</summary>
     /// <param name="json">Output as JSON instead of raw markdown.</param>
-    public async Task<int> Guide(
+    public Task<int> Guide(
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        var tools = new ScriniaMcpTools();
-        string yaml;
-        try
-        {
-            yaml = await tools.Guide(cancellationToken);
-        }
-        catch (Scrinia.Core.Bundles.BundleImportException exception)
-        {
-            return EmitBundleFailure(exception, json, "guide");
-        }
-        catch (RestoreRecoveryException exception)
-        {
-            return EmitRecoveryBlocked(exception, json, "guide");
-        }
-
+        string guide = EmbeddedPrompts.LoadGuide()
+            ?? throw new InvalidOperationException("Built-in guide not found in embedded resources");
         if (json)
         {
+            string yaml = ResponseBuilder.SuccessUntruncated(guide).WithAction("guide").ToYaml();
             WriteJson(new CliMcpOutput("guide", "success", yaml), CliJsonContext.Default.CliMcpOutput);
-            return 0;
         }
-
-        // Human-friendly: print the raw guide markdown instead of the YAML envelope.
-        string? guide = EmbeddedPrompts.LoadGuide();
-        Console.Write(guide ?? yaml);
-        if (guide is not null && !guide.EndsWith('\n')) Console.WriteLine();
-        return 0;
+        else
+        {
+            Console.Write(guide);
+            if (!guide.EndsWith('\n')) Console.WriteLine();
+        }
+        return Task.FromResult(0);
     }
 
     /// <summary>Restore saved agent context.</summary>
@@ -332,15 +361,15 @@ public partial class ScriniaCommands
         string? client = null,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
-        OrphanStoreReporter.WarnOnOrphanStores(WorkspaceSetup.Root);
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+        string root = WorkspaceSetup.ResolveRoot(workspaceRoot);
+        OrphanStoreReporter.WarnOnOrphanStores(root);
+        await using var workspace = await OpenWorkspaceAsync(root, new(), ct: cancellationToken);
 
-        var tools = new ScriniaMcpTools();
+        var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
         try
         {
-            response = await tools.Restore(cancellationToken);
+            response = await tools.Restore(workspace.Token);
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {

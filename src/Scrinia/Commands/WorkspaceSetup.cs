@@ -34,12 +34,15 @@ internal static class WorkspaceSetup
         MemoryStoreContext.Current ?? MemoryStoreContext.Default ?? throw new InvalidOperationException(
             "WorkspaceSetup.Configure must be called before reading Store.");
 
+    internal static string ResolveRoot(string? workspaceRoot = null) =>
+        WorkspaceRoot.Resolve(workspaceRoot, Directory.GetCurrentDirectory());
+
     internal static void Configure(string? workspaceRoot)
         => Configure(workspaceRoot, null);
 
     internal static void Configure(string? workspaceRoot, IMultiMemoryParticipantAdapterFactory? participantAdapterFactory)
     {
-        string root = WorkspaceRoot.Resolve(workspaceRoot, Directory.GetCurrentDirectory());
+        string root = ResolveRoot(workspaceRoot);
         _root = root;
 
         // Build ranker weights from config so a workspace can tune α_recency without

@@ -95,7 +95,8 @@ public sealed class SetupEmbeddingsBundleTests
         Assert.Equal("scri-plugin-embeddings", WorkspaceConfig.GetValue(fixture.Workspace, "plugins:embeddings"));
         Assert.Equal("0.6.0", WorkspaceConfig.GetValue(fixture.Workspace, "plugins:embeddings:version"));
         Assert.Equal(Path.Combine(fixture.Home, "plugins", "scri-plugin-embeddings", "0.6.0", Rid,
-            OperatingSystem.IsWindows() ? "scri-plugin-embeddings.exe" : "scri-plugin-embeddings"), EmbeddingsHost.ResolveEmbeddingsPluginExe());
+            OperatingSystem.IsWindows() ? "scri-plugin-embeddings.exe" : "scri-plugin-embeddings"),
+            EmbeddingsHost.ResolveEmbeddingsPluginExe(key => WorkspaceConfig.GetValue(fixture.Workspace, key)));
         Assert.Equal(before.OrderBy(p => p.Key), Snapshot(fixture.Root).OrderBy(p => p.Key));
         Assert.False(File.Exists(Path.Combine(fixture.Home, "migration-state.json")));
     }
@@ -214,8 +215,8 @@ public sealed class SetupEmbeddingsBundleTests
         using var fixture = EmbeddingsBundleTestFixture.Create("0.6.0", Rid);
         using var envLock = ProcessEnvironmentLock.Acquire();
         using var home = new EnvironmentVariableScope("SCRINIA_HOME", fixture.Home);
-        using var provider = EmbeddingsHost.OverrideEmbeddingProviderForTest(null);
-        int exit = await new ScriniaCommands().SetupCoreAsync(fixture.Workspace, false, false, false, false,
+        using var provider = new NullEmbeddingProvider();
+        int exit = await new ScriniaCommands { RuntimeOverrides = new(Provider: new(provider)) }.SetupCoreAsync(fixture.Workspace, false, false, false, false,
             fixture.Root, fixture.Root, "0.6.0", Rid,
             prepareModels: _ => throw new InvalidOperationException("Ollama must skip local model preparation"),
             probeOllama: _ =>
@@ -245,7 +246,7 @@ public sealed class SetupEmbeddingsBundleTests
         var resolution = EmbeddingsHost.ResolvePluginDirectory("scri-plugin-embeddings", "0.6.0");
         Assert.Equal(Path.Combine(fixture.Home, "plugins", "scri-plugin-embeddings", "0.6.0", Rid), resolution.PluginDir);
         Assert.False(resolution.Degraded);
-        Assert.NotNull(EmbeddingsHost.ResolveEmbeddingsPluginExe());
+        Assert.NotNull(EmbeddingsHost.ResolveEmbeddingsPluginExe(key => WorkspaceConfig.GetValue(fixture.Workspace, key)));
     }
 
     [Theory]
@@ -334,6 +335,14 @@ public sealed class SetupEmbeddingsBundleTests
             string? response = await process.StandardOutput.ReadLineAsync(timeout.Token);
             Assert.Contains("serverInfo", response);
             await process.StandardInput.WriteLineAsync("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+            await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","id":2,"method":"resources/templates/list","params":{}}""");
+            Assert.Contains("scrinia://memory/{name}", await process.StandardOutput.ReadLineAsync(timeout.Token));
+            await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remember","arguments":{"path":"stdio-note","content":["resource payload"],"description":"Stdio fixture."}}}""");
+            Assert.Contains("success", await process.StandardOutput.ReadLineAsync(timeout.Token));
+            await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"scrinia://memory/stdio-note"}}""");
+            Assert.Contains("resource payload", await process.StandardOutput.ReadLineAsync(timeout.Token));
+            await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"scrinia://memory/missing"}}""");
+            Assert.Contains("not found", await process.StandardOutput.ReadLineAsync(timeout.Token));
             process.StandardInput.Close();
             await process.WaitForExitAsync(timeout.Token);
             Assert.Equal(0, process.ExitCode);

@@ -34,6 +34,9 @@ public class EmbeddingsHostTests
             await EmbeddingsHost.LoadPluginsAsync(b.WorkspaceDir, new(providerB, true), default);
             await storeA.StoreAsync(MemoryWrite.Create(MemoryAddress.Parse("/only-a"), ["record A"], new Dictionary<string, IReadOnlyList<string>>(), []));
             await storeB.StoreAsync(MemoryWrite.Create(MemoryAddress.Parse("/only-b"), ["record B"], new Dictionary<string, IReadOnlyList<string>>(), []));
+            // A short owned command can target the same workspace while both legacy pipelines remain live.
+            Assert.Equal(0, await new ScriniaCommands().List(a.WorkspaceDir, json: true));
+            Assert.Same(storeB, MemoryStoreContext.Current);
             Assert.Equal(0, providerA.Disposals);
             MemoryStoreContext.Current = storeA;
             var first = await EmbeddingsHost.ForceReindexAsync(Path.Combine(a.WorkspaceDir, "."), default);

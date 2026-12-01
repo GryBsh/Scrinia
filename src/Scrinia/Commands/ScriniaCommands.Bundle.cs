@@ -31,7 +31,7 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(EnableEmbeddings: false), ct: cancellationToken);
 
         string[] topicArray = topics
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -43,11 +43,11 @@ public partial class ScriniaCommands
             return 1;
         }
 
-        var tools = new ScriniaMcpTools();
+        var tools = new ScriniaMcpTools(workspace.Services);
         McpResponse response;
         try
         {
-            response = await tools.Export(topicArray, filename, cancellationToken);
+            response = await tools.Export(topicArray, filename, workspace.Token);
         }
         catch (Scrinia.Core.Bundles.BundleImportException exception)
         {
@@ -89,16 +89,15 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
-        await EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root, cancellationToken);
+        await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(), ct: cancellationToken);
 
         // Parse the CLI's comma-separated topic filter at this local command boundary before
         // dispatching to the MCP implementation.
         string[]? topicArray = topics?
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        var tools = new ScriniaMcpTools();
-        McpResponse response = await tools.Import(path, topicArray, overwrite, cancellationToken);
+        var tools = new ScriniaMcpTools(workspace.Services);
+        McpResponse response = await tools.Import(path, topicArray, overwrite, workspace.Token);
 
         if (response.IsError)
         {
@@ -130,7 +129,7 @@ public partial class ScriniaCommands
     /// <param name="description">-d, Description for all entries.</param>
     /// <param name="tags">-t, Comma-separated tags for all entries.</param>
     /// <param name="json">Output as JSON instead of formatted text.</param>
-    internal Task<int> Bundle(
+    internal async Task<int> Bundle(
         [Argument] string topic,
         [Argument] string files,
         string? workspaceRoot = null,
@@ -140,38 +139,38 @@ public partial class ScriniaCommands
         bool json = false,
         CancellationToken cancellationToken = default)
     {
-        WorkspaceSetup.Configure(workspaceRoot);
+        await using var workspace = await OpenWorkspaceAsync(workspaceRoot, new(EnableEmbeddings: false), ct: cancellationToken);
 
-        string sanitizedTopic = WorkspaceSetup.Store.SanitizeName(topic.Trim());
+        string sanitizedTopic = workspace.Services.Store.SanitizeName(topic.Trim());
         if (string.IsNullOrWhiteSpace(sanitizedTopic))
         {
-            if (json) { WriteJsonError("Topic name is required."); return Task.FromResult(1); }
+            if (json) { WriteJsonError("Topic name is required."); return 1; }
             AnsiConsole.MarkupLine("[red]Error:[/] Topic name is required.");
-            return Task.FromResult(1);
+            return 1;
         }
 
         // Resolve file paths
         var filePaths = ResolveFiles(files);
         if (filePaths.Count == 0)
         {
-            if (json) { WriteJsonError("No files matched the pattern."); return Task.FromResult(1); }
+            if (json) { WriteJsonError("No files matched the pattern."); return 1; }
             AnsiConsole.MarkupLine("[red]Error:[/] No files matched the pattern.");
-            return Task.FromResult(1);
+            return 1;
         }
 
         string[]? tagArray = tags?
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         // Determine output path
-        string exportsDir = Path.Combine(WorkspaceSetup.Store.WorkspaceRoot, ".scrinia", "exports");
-        FileMemoryStore.EnsureGitIgnore(WorkspaceSetup.Store.WorkspaceRoot);
+        string exportsDir = Path.Combine(workspace.Services.Store.WorkspaceRoot, ".scrinia", "exports");
+        FileMemoryStore.EnsureGitIgnore(workspace.Services.Store.WorkspaceRoot);
         Directory.CreateDirectory(exportsDir);
 
         if (!TryResolveBundlePath(exportsDir, output, out string bundlePath, out string? pathError, sanitizedTopic))
         {
-            if (json) { WriteJsonError(pathError!); return Task.FromResult(1); }
+            if (json) { WriteJsonError(pathError!); return 1; }
             AnsiConsole.MarkupLine($"[red]Error:[/] {Markup.Escape(pathError!)}");
-            return Task.FromResult(1);
+            return 1;
         }
 
         var entries = new List<ArtifactEntry>();
@@ -179,10 +178,10 @@ public partial class ScriniaCommands
 
         foreach (string filePath in filePaths)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            workspace.Token.ThrowIfCancellationRequested();
 
             string content = File.ReadAllText(filePath);
-            string entryName = WorkspaceSetup.Store.SanitizeName(Path.GetFileNameWithoutExtension(filePath));
+            string entryName = workspace.Services.Store.SanitizeName(Path.GetFileNameWithoutExtension(filePath));
 
             // Handle duplicate names by appending a suffix
             string uniqueName = entryName;
@@ -248,7 +247,7 @@ public partial class ScriniaCommands
                 preparedCreated = true;
                 using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
                 Scrinia.Core.Bundles.BundleFormatService.WriteTopic(
-                    zip, WorkspaceSetup.Store, sanitizedTopic, entries,
+                    zip, workspace.Services.Store, sanitizedTopic, entries,
                     artifactContents.Select(kv => (kv.Key, kv.Value)));
                 Scrinia.Core.Bundles.BundleFormatService.WriteManifest(
                     zip, [sanitizedTopic], entries.Count, fileEntities: null);
@@ -264,7 +263,7 @@ public partial class ScriniaCommands
         {
             if (json) WriteJsonError(exception.Message, code: ErrorCodes.DurableWriteFailed);
             else AnsiConsole.MarkupLine($"[red]Error:[/] {Markup.Escape(exception.Message)}");
-            return Task.FromResult(1);
+            return 1;
         }
 
         long fileSize = new FileInfo(bundlePath).Length;
@@ -281,7 +280,7 @@ public partial class ScriniaCommands
                 $"[green]Bundled {entries.Count} file(s) into topic '{Markup.Escape(sanitizedTopic)}' " +
                 $"({ScriniaMcpTools.FormatBytes(fileSize)}) at {Markup.Escape(bundlePath)}[/]");
         }
-        return Task.FromResult(0);
+        return 0;
     }
 
     /// <summary>Reports each comma-separated path segment in <paramref name="filesArg"/> that would

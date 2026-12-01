@@ -11,13 +11,16 @@ src/Scrinia/
   Commands/
     ScriniaCommands.cs      Partial CLI command class (split across ScriniaCommands.*.cs)
     BundleCommands.cs        Public bundle command group; delegates to ScriniaCommands
-    WorkspaceSetup.cs       Workspace init + local store configuration (thin composition root)
-    EmbeddingsHost.cs       Embeddings/plugins lifecycle — LoadPluginsAsync, reindex, Vulkan plugin
+    WorkspaceSetup.cs       Root resolution and legacy ambient store adapter
+    EmbeddingsHost.cs       Plugin discovery and legacy embedding adapters
     OrphanStoreReporter.cs  Orphan-store migration warnings
     MaintenanceSchedulerHost.cs  Bounded background maintenance lifecycle
     WorkspaceConfig.cs      .scrinia/config.json management
     ConfigJsonContext.cs     Source-gen JSON for config
   Services/
+    WorkspaceRuntimeFactory.cs  Root-bound store and service construction
+    WorkspaceRuntime.cs     Operation admission and ordered shutdown
+    EmbeddingSession.cs     Per-runtime providers, contributors and sinks
     McpPluginHost.cs        MCP client for child-process plugins
     PluginClientJsonContext.cs  Source-gen JSON for plugin comms
 ```
@@ -44,7 +47,7 @@ app.Run(args);
 
 ## Workspace Discovery
 
-`WorkspaceSetup` handles workspace initialization (root resolution + store wiring):
+`WorkspaceRoot.Resolve` chooses the workspace for a command. An explicit root takes precedence. With no explicit root, discovery follows these steps.
 
 1. Walk up from `cwd` looking for the nearest enclosing git repository (a `.git` entry,
    which may be a directory or, in worktrees and submodules, a file)
@@ -54,33 +57,24 @@ app.Run(args);
 4. `.scrinia/memories/` and any topic subdirectories beneath it are created lazily by the first
    write, not during workspace-root resolution
 
-Plugin discovery and launch is handled separately by `EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root)`
-(see *Embeddings Integration* below), not during workspace-root resolution.
+## Workspace lifetime
 
-This mirrors `git`'s own `.git/` discovery, bounded the same way `git` bounds it: at the
-first repository found, not the first `.scrinia/` found.
+Commands that use local memory open one `WorkspaceRuntime`. Its factory captures the root, builds
+the store with its ranker and background work group, initializes requested embeddings, and publishes
+a fixed `WorkspaceServices` instance. Direct CLI searches receive that workspace’s candidate limit
+and contributors. Ordinary commands hold one foreground operation lease around store access and
+awaited observers. A command releases its lease before closing the runtime, including on exceptions.
 
-## WorkspaceSetup (CLI Store Access)
+Setup, tracking, shared-base configuration and other administrative operations can resolve the root
+without opening a store. Setup prepares configuration and models before opening any required
+embedding pipeline. Consolidation lists candidates on its own store during construction and enables
+embeddings only when a live run has eligible work.
 
-The CLI uses `WorkspaceSetup`, a static class that configures the active store for the process. `WorkspaceSetup.Configure(workspaceRoot)` runs at the top of every CLI command; it resolves the workspace root, builds ranker weights from config, and creates a `FileMemoryStore` via `StoreFactory.Create`, setting `MemoryStoreContext.Current`. Commands that also need embeddings/search plugins additionally call `EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root)` right after.
-
-```
-ScriniaCommands.<Command>
-      |
-WorkspaceSetup.Configure(workspaceRoot)
-      |
-      +-- Resolves workspace root (WorkspaceRoot.Resolve)
-      +-- Creates FileMemoryStore via StoreFactory.Create(root, rankerOptions)
-      +-- Sets MemoryStoreContext.Current
-      |
-EmbeddingsHost.LoadPluginsAsync(WorkspaceSetup.Root)  (commands that need search/embeddings)
-      |
-      +-- Wires embeddings provider, plugin host
-```
-
-Once configured, code reads the local filesystem store back through `WorkspaceSetup.Store`, backed by
-`MemoryStoreContext.Current`. Both CLI commands and MCP tool handlers reach that store through the
-context populated by `WorkspaceSetup`; there is no remote store or remote CLI mode.
+On shutdown the runtime closes foreground admission and waits for active operations, stops maintenance,
+then drains its own background operations and flushes fact caches before disposing owned resources.
+The command waits up to ten seconds for normal completion and two further seconds for cancellation.
+If that observation expires, it warns on stderr. The runtime retains its resources until actual cleanup
+finishes, including plugin calls still using them.
 
 ## MCP Server Mode
 
@@ -90,16 +84,17 @@ When `scri serve` is invoked, the CLI starts an MCP server over stdio transport:
 builder.Services
     .AddMcpServer(options => options.ServerInstructions = ScriniaPrimer.McpInstructions)
     .WithStdioServerTransport()
-    .WithTools<ScriniaMcpTools>(ScriniaMcpTools.CreateToolSerializerOptions())
+    .WithTools(new ScriniaMcpTools(services), ScriniaMcpTools.CreateToolSerializerOptions())
     .WithPrompts<ScriniaMcpPrompts>()
-    .WithResources<ScriniaMcpResources>();
+    .WithResources(new WorkspaceMemoryResources(services));
 ```
 
 The MCP server uses stdio transport and exposes tools, prompts, and resources. The tools are
 provided by `ScriniaMcpTools`, a sealed partial class registered with source-generated serializer
-options for trimmed publishing. They access the store via `MemoryStoreContext.Current`, which is
-set during workspace initialization. Server instructions are supplied through
-`ScriniaPrimer.McpInstructions`; the registration does not assert a separate server version.
+options for trimmed publishing. The registered tools and memory resource borrow the session’s
+services and acquire a lease for each invocation. The host stops its transport before the owning
+command closes the runtime. Configuration reload watchers are disabled. Server instructions come
+from `ScriniaPrimer.McpInstructions`.
 
 Each operation is its own tool with its own schema: `guide`, `remember`, `recall`, `search`, `list`, `forget`, `compact`, `link`, `restore`, and `facts`. Skill-path routing (`/skill/...`) handles skill create/load inside `remember`/`recall`.
 
@@ -125,7 +120,7 @@ skipped rather than failing startup, so a single bad base never takes down the s
 
 Local `scri serve` and shared `scri shared serve` are disjoint: the local surface still registers
 `WithTools<ScriniaMcpTools>` and the shared surface registers `WithTools<SharedTools>`; the two tool
-name sets never intersect, and the local store path and registration are byte-for-byte unchanged.
+name sets are disjoint.
 
 ## Embeddings Integration
 
@@ -144,7 +139,7 @@ downloads write below `SCRINIA_HOME/models` and require network access.
 
 ### Provider Selection
 
-`EmbeddingsHost.LoadPluginsAsync()` selects the embeddings path in this order:
+`EmbeddingSession` selects the embeddings path in this order:
 
 An explicitly configured HTTP provider (`ollama`, `openai`, `voyageai`, `azure`, or `google`)
 takes precedence over both the Vulkan plugin and built-in Model2Vec. In that case, the plugin and
@@ -152,10 +147,10 @@ Model2Vec initialization paths are skipped.
 
 **Built-in embeddings (in-process fallback):**
 - Create `EmbeddingOptions` from workspace config
-- `EmbeddingProviderFactory.Create(options, modelsDir, logger)` → `IEmbeddingProvider`
+- Create the provider with `EmbeddingProviderFactory.CreateUnregistered`
 - Create `VectorStore(embeddingsDir)` + `HybridReranker(provider, store, weight)`
 - Create `CoreEmbeddingEventHandler(provider, store, logger)` (in-process event sink)
-- Set `SearchContributorContext.Default` + `MemoryEventSinkContext.Default`
+- Publish the contributors and sink in the runtime’s fixed services
 
 **Optional Vulkan plugin (child process, preferred when installed):**
 - Resolve the configured plugin name from `plugins:embeddings` (default:
@@ -203,7 +198,7 @@ It implements both extension interfaces so the CLI can use a single object for a
 
 ### Startup Sequence
 
-1. `EmbeddingsHost.LoadPluginsAsync()` resolves the configured plugin name from
+1. `EmbeddingSession` resolves the configured plugin name from
    `plugins:embeddings` (default: `scri-plugin-embeddings`) and its executable through the mandatory
    `SCRINIA_HOME/plugins/<plugin>/<version>/<rid>/` hierarchy — never the executable-relative
    plugins tree and never a flat fallback.
@@ -237,7 +232,7 @@ _hasStatus = tools.Any(t => t.Name == "status");
 
 ### Config Passthrough
 
-Workspace configuration is forwarded to plugins as CLI arguments:
+Nonsecret workspace configuration is forwarded to plugins as CLI arguments. Secret keys are passed in the child environment.
 
 ```
 scri-plugin-embeddings --data-dir /path/.scrinia --models-dir "$SCRINIA_HOME/models" --config Scrinia:Embeddings:Provider=vulkan
@@ -258,29 +253,12 @@ public static string? Get(string key, string workspaceRoot)
 
 The config file is a flat `Dictionary<string, string>` with case-insensitive keys.
 
-## AsyncLocal Context Pattern
+## Compatibility contexts
 
-Three `AsyncLocal`-based context types provide indirection between MCP tool handlers and their backing services:
-
-| Context | Purpose | How the CLI sets it |
-|---------|---------|---------------------|
-| `MemoryStoreContext` | Routes to active `IMemoryStore` | Set once at startup |
-| `SearchContributorContext` | Semantic search scoring plugin | `.Default` (static) |
-| `MemoryEventSinkContext` | Store/append/forget event hooks | `.Default` (static) |
-
-**Why Default exists:** `AsyncLocal<T>` does NOT propagate from the CLI's startup code through the .NET generic host to MCP tool handler threads. The generic host creates new threads with empty `AsyncLocal` values. The `.Default` static fallback solves this:
-
-```csharp
-// CLI sets Default (global static) — survives thread boundary
-SearchContributorContext.Default = pluginHost;
-MemoryEventSinkContext.Default = pluginHost;
-
-// MCP tool handlers read Default when Current is null
-var contributor = SearchContributorContext.Current ?? SearchContributorContext.Default;
-```
-
-The `.Current` half is available to embedders and tests that need one async flow isolated from
-another; `AsyncLocal` propagates correctly within that flow.
+The parameterless MCP tool constructor, the legacy static memory resource and ambient store,
+search and sink adapters support existing embedders and fixtures. They resolve async-local values
+and process defaults. Local CLI and stdio sessions receive explicit services throughout, including
+their private session budgets and ephemeral stores.
 
 ## Output Rendering
 
