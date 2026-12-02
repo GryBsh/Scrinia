@@ -54,27 +54,86 @@ public sealed class MultiMemoryTransactionLifecycleTests
         Assert.False(File.Exists(MultiMemoryTransactionRecordCodec.GetPath(store.GetStoreDirForScope("local:notes"))));
     }
 
-    [Fact]
-    public async Task PreDecisionMixedRollbackProjectsObservedLifecycle()
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task PreDecisionMixedRollbackProjectsObservedLifecycle(bool early, bool observed)
     {
         using var store = CreateStore();
         TestAdapter? extension = null;
         var previous = MultiMemoryTransactionCoordinator.FailureInjector.Value;
         MultiMemoryTransactionCoordinator.FailureInjector.Value = (point, _) =>
-            point == MultiMemoryTransactionTransition.PreparedPublished ? new IOException("pre-decision fault") : null;
+            !early && point == MultiMemoryTransactionTransition.PreparedPublished ? new IOException("pre-decision fault") : null;
         try
         {
             var result = await CreateCoordinator(store).ExecuteAsync(MixedRequest("benignname"), (p, _) =>
                 Task.FromResult<IMultiMemoryParticipantAdapter>(p.ParticipantIdentity is null ? new TestAdapter("benignname", "op", [])
-                    : extension = new TestAdapter(p.Address.Value, p.OperationId, []) { Request = p }));
-            Assert.Equal(MultiMemoryOutcome.RolledBack, result.Outcome);
+                    : extension = new TestAdapter(p.Address.Value, p.OperationId, []) { Request = p, FailPrepare = early, ObserveRollback = observed }));
+            Assert.Equal(observed ? MultiMemoryOutcome.RolledBack : MultiMemoryOutcome.RecoveryRequired, result.Outcome);
             var member = Assert.Single(result.TransactionalParticipants);
             Assert.True(member.RolledBack);
             Assert.Equal(TransactionalParticipantLifecycleState.RolledBack, extension!.Lifecycle);
             Assert.Equal(extension.Lifecycle, member.LifecycleState);
-            Assert.False(File.Exists(MultiMemoryTransactionRecordCodec.GetPath(store.GetStoreDirForScope("local:notes"))));
+            Assert.Contains("rollback:/notes/extension", extension.Calls);
+            string directory = store.GetStoreDirForScope("local:notes");
+            string path = MultiMemoryTransactionRecordCodec.GetPath(directory);
+            if (observed)
+            {
+                Assert.Null(result.Failure);
+                Assert.Null(result.EvidencePath);
+                Assert.False(File.Exists(path));
+            }
+            else
+            {
+                Assert.Equal(MultiMemoryFailure.Ambiguous, result.Failure);
+                Assert.Equal(Path.GetFileName(path), result.EvidencePath);
+                var retained = MultiMemoryTransactionRecordCodec.Read(directory, "local:notes");
+                Assert.Equal(MultiMemoryTransactionState.RecoveryRequired, retained.State);
+                Assert.Equal("extension", Assert.Single(retained.TransactionalParticipants!).ParticipantIdentity);
+                Assert.Throws<RestoreRecoveryException>(() => store.LoadIndex("local:notes"));
+            }
         }
         finally { MultiMemoryTransactionCoordinator.FailureInjector.Value = previous; }
+    }
+
+    [Fact]
+    public async Task EarlyRollbackRefusesAnUnboundSnapshot()
+    {
+        using var store = CreateStore();
+        var failure = await Assert.ThrowsAsync<MultiMemoryTransactionRecordException>(() =>
+            CreateCoordinator(store).ExecuteAsync(MixedRequest("benignname"), (p, _) =>
+                Task.FromResult<IMultiMemoryParticipantAdapter>(p.ParticipantIdentity is null ? new TestAdapter("benignname", "op", [])
+                    : new TestAdapter(p.Address.Value, p.OperationId, []) { Request = p, FailPrepare = true, ReportedIdentity = "foreign" })));
+        Assert.Equal(MultiMemoryFailure.Inconsistent, failure.Failure);
+        Assert.False(File.Exists(MultiMemoryTransactionRecordCodec.GetPath(store.GetStoreDirForScope("local:notes"))));
+    }
+
+    [Fact]
+    public async Task UnresolvedEarlyRollbackReportsFailedEvidencePublication()
+    {
+        using var store = CreateStore();
+        var previous = DurableFile.FailureInjector;
+        var sentinel = new IOException("recovery record write failed");
+        bool fired = false;
+        DurableFile.FailureInjector = (phase, path) =>
+        {
+            if (phase != DurableWritePhase.BeforeMove || Path.GetFileName(path) != MultiMemoryTransactionRecordCodec.FileName) return null;
+            fired = true;
+            return sentinel;
+        };
+        try
+        {
+            var failure = await Assert.ThrowsAsync<MultiMemoryTransactionRecordException>(() =>
+                CreateCoordinator(store).ExecuteAsync(MixedRequest("benignname"), (p, _) =>
+                    Task.FromResult<IMultiMemoryParticipantAdapter>(p.ParticipantIdentity is null ? new TestAdapter("benignname", "op", [])
+                        : new TestAdapter(p.Address.Value, p.OperationId, []) { Request = p, FailPrepare = true, ObserveRollback = false })));
+            Assert.True(fired);
+            Assert.Equal(MultiMemoryFailure.ReplayIoFailed, failure.Failure);
+            Assert.Same(sentinel, failure.GetBaseException());
+            Assert.False(File.Exists(MultiMemoryTransactionRecordCodec.GetPath(store.GetStoreDirForScope("local:notes"))));
+        }
+        finally { DurableFile.FailureInjector = previous; }
     }
 
     private static MultiMemoryTransactionRequest MixedRequest(string name) => new("local:notes",
@@ -232,14 +291,16 @@ public sealed class MultiMemoryTransactionLifecycleTests
         public string EvidencePath => "notes/evidence";
         internal List<string> Calls { get; }
         internal bool FailPrepare { get; init; }
+        internal bool ObserveRollback { get; init; } = true;
         internal bool FailCommit { get; init; }
         internal bool FailVerify { get; init; }
         internal MultiMemoryCommitStatus Status { get; init; }
         internal MultiMemoryParticipantRequest? Request { get; init; }
+        internal string? ReportedIdentity { get; init; }
         internal TransactionalParticipantLifecycleState Lifecycle { get; private set; } = TransactionalParticipantLifecycleState.Prepared;
         public bool? ObservableStateChanged { get; private set; }
         public TransactionalParticipantRecoveryState? RecoveryState => Request is { } p
-            ? new(p.TransactionId!, OperationId, Scope, Subject, p.ParticipantIdentity!, 1, p.OrderingKey!, Kind,
+            ? new(p.TransactionId!, OperationId, Scope, Subject, ReportedIdentity ?? p.ParticipantIdentity!, 1, p.OrderingKey!, Kind,
                 ["alpha"], p.Payload!, p.Metadata!, Lifecycle, "handle/1", "v1", 1, 0, false, false, null,
                 EvidencePath, "journal", "v1", TransactionalQuarantineState.None, null) : null;
         public Task PrepareAsync(CancellationToken _) => Invoke("prepare", FailPrepare);
@@ -254,7 +315,7 @@ public sealed class MultiMemoryTransactionLifecycleTests
         public async Task RollbackAsync(CancellationToken _)
         {
             await Invoke("rollback", false);
-            ObservableStateChanged = Lifecycle != TransactionalParticipantLifecycleState.RolledBack;
+            ObservableStateChanged = ObserveRollback ? Lifecycle != TransactionalParticipantLifecycleState.RolledBack : null;
             Lifecycle = TransactionalParticipantLifecycleState.RolledBack;
         }
         public Task CleanupAsync(CancellationToken _) => Invoke("cleanup", false);

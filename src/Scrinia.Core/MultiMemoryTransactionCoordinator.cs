@@ -201,13 +201,14 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             return await _store.WithExclusiveScopeAdmissionAsync(lease, request.Scope, _lockTimeout, async () =>
             {
                 IReadOnlyList<MultiMemoryParticipantRequest> ordered = NormalizeAndOrder(_store, request, transactionId);
-                MultiMemoryAdmissionResult admission = await AdmitUnderLockAsync(request, ordered, admitParticipant, cancellationToken).ConfigureAwait(false);
+                var extensions = new Dictionary<IMultiMemoryParticipantAdapter, AdmittedExtension>(ReferenceEqualityComparer.Instance);
+                MultiMemoryAdmissionResult admission = await AdmitUnderLockAsync(request, ordered, admitParticipant, extensions, cancellationToken).ConfigureAwait(false);
                 if (!admission.IsAdmitted)
                     return Rejected(transactionId, request.Scope, admission.Failure!.Value,
                         AddCleanupWarning(admission.Warning!, admission.CleanupFailed), admission.EvidencePath);
 
                 return await ExecuteUnderLockAsync(transactionId, request, admission.Participants,
-                    admission.RejectedTransactionalParticipants, cancellationToken).ConfigureAwait(false);
+                    admission.RejectedTransactionalParticipants, extensions, cancellationToken).ConfigureAwait(false);
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (FileLockTimeoutException)
@@ -437,7 +438,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                 }
             }
             adapters = OrderRecoveryAdapters(record, adapters);
-            if (record.TransactionalParticipants is null or { Count: 0 })
+            if (record.State == MultiMemoryTransactionState.Prepared && (record.TransactionalParticipants is null or { Count: 0 }))
                 return await ProjectRejectedOnlyRecoveryAsync(record, memoryAdapters, directory, cancellationToken).ConfigureAwait(false);
             if (record.State == MultiMemoryTransactionState.Prepared)
             {
@@ -670,10 +671,12 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         return (outcomes, stateChanged, stateChangeUnknown, failure, latestRecord);
     }
 
+    private sealed record AdmittedExtension(MultiMemoryParticipantRequest Request, string EvidencePath);
+
     private async Task<MultiMemoryAdmissionResult> AdmitUnderLockAsync(
         MultiMemoryTransactionRequest request, IReadOnlyList<MultiMemoryParticipantRequest> ordered,
         Func<MultiMemoryParticipantRequest, CancellationToken, Task<IMultiMemoryParticipantAdapter>> admitParticipant,
-        CancellationToken cancellationToken)
+        Dictionary<IMultiMemoryParticipantAdapter, AdmittedExtension> extensions, CancellationToken cancellationToken)
     {
         var adapters = new List<IMultiMemoryParticipantAdapter>(ordered.Count);
         var rejected = new List<RejectedParticipantRequestMetadata>();
@@ -705,9 +708,10 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                 }
                 (string scope, string subject) = _store.ResolveAddress(participant.Address);
                 string expectedSubject = participant.ParticipantIdentity is null ? subject : participant.Address.ToString();
+                string evidencePath = adapter.EvidencePath;
                 if (scope != request.Scope || adapter.Scope != request.Scope || expectedSubject != adapter.Subject ||
                     participant.OperationId != adapter.OperationId || participant.Kind != adapter.Kind ||
-                    !MultiMemoryParticipantOutcome.IsSafeEvidencePath(adapter.EvidencePath))
+                    !MultiMemoryParticipantOutcome.IsSafeEvidencePath(evidencePath))
                 {
                     if (participant.ParticipantIdentity is not null)
                     {
@@ -718,6 +722,8 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                     }
                     throw AdmissionFailure(MultiMemoryFailure.Inconsistent, "The participant adapter identity does not match the request.");
                 }
+                if (participant.ParticipantIdentity is not null)
+                    extensions.Add(adapter, new(participant, evidencePath));
                 adapters.Add(adapter);
             }
             return new MultiMemoryAdmissionResult(adapters.AsReadOnly(), rejected);
@@ -754,7 +760,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
     private async Task<MultiMemoryAggregateResult> ExecuteUnderLockAsync(string transactionId,
         MultiMemoryTransactionRequest request, IReadOnlyList<IMultiMemoryParticipantAdapter> adapters,
         IReadOnlyList<RejectedParticipantRequestMetadata> rejectedTransactionalParticipants,
-        CancellationToken cancellationToken)
+        IReadOnlyDictionary<IMultiMemoryParticipantAdapter, AdmittedExtension> extensions, CancellationToken cancellationToken)
     {
         string directory = StoreDirectory(request.Scope);
         var manifests = adapters
@@ -767,6 +773,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         var record = new MultiMemoryTransactionRecord(MultiMemoryTransactionRecordCodec.FormatName, 1,
             transactionId, request.Scope, MultiMemoryTransactionState.Prepared, manifests, now, now,
             rejectedTransactionalParticipants: rejectedTransactionalParticipants);
+        bool preparedPublicationAttempted = false;
         bool decisionPublished = false;
         try
         {
@@ -783,6 +790,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                 .ToArray();
             if (states.Length > 0)
                 record = MultiMemoryTransactionRecordCodec.WithTransactionalParticipants(record, states, DateTimeOffset.UtcNow);
+            preparedPublicationAttempted = true;
             Publish(directory, record, MultiMemoryTransactionTransition.PreparedPublished);
             foreach (TransactionalParticipantRecoveryState state in states)
                 record = await UpdateParticipantLifecycleAsync(directory, record, state, cancellationToken).ConfigureAwait(false);
@@ -805,13 +813,13 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         catch (OperationCanceledException)
         {
             if (decisionPublished) return RecoveryRequired(record, adapters, MultiMemoryFailure.Ambiguous, "Commit was cancelled after the durable decision.", directory);
-            return await RollbackBeforeDecisionAsync(record, request, adapters, directory, CancellationToken.None).ConfigureAwait(false);
+            return await RollbackBeforeDecisionAsync(record, request, adapters, directory, preparedPublicationAttempted, extensions, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
             if (decisionPublished) return RecoveryRequired(record, adapters, Classify(exception),
                 FailureDetail(Classify(exception)), directory);
-            return await RollbackBeforeDecisionAsync(record, request, adapters, directory, CancellationToken.None).ConfigureAwait(false);
+            return await RollbackBeforeDecisionAsync(record, request, adapters, directory, preparedPublicationAttempted, extensions, CancellationToken.None).ConfigureAwait(false);
         }
     }
 
@@ -917,13 +925,21 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
     }
 
     private async Task<MultiMemoryAggregateResult> RollbackBeforeDecisionAsync(MultiMemoryTransactionRecord record, MultiMemoryTransactionRequest request,
-        IReadOnlyList<IMultiMemoryParticipantAdapter> adapters, string directory, CancellationToken cancellationToken)
+        IReadOnlyList<IMultiMemoryParticipantAdapter> adapters, string directory, bool preparedPublicationAttempted,
+        IReadOnlyDictionary<IMultiMemoryParticipantAdapter, AdmittedExtension> extensions, CancellationToken cancellationToken)
     {
         var (outcomes, stateChanged, stateChangeUnknown, failure, _) = await RollBackParticipantsAsync(
             adapters,
             afterRollback: (adapter, _) =>
             {
-                if (ValidatedCallbackState(record, adapter) is { } observed)
+                if (!preparedPublicationAttempted && extensions.TryGetValue(adapter, out var admission))
+                {
+                    var state = ValidateAdmittedState(record, adapter, admission, adapter.RecoveryState);
+                    var states = (record.TransactionalParticipants ?? []).Where(item => item.ParticipantIdentity != state.ParticipantIdentity)
+                        .Append(state).OrderBy(item => item.OrderingKey, StringComparer.Ordinal).ToArray();
+                    record = MultiMemoryTransactionRecordCodec.WithTransactionalParticipants(record, states, DateTimeOffset.UtcNow);
+                }
+                else if (ValidatedCallbackState(record, adapter) is { } observed)
                     record = MultiMemoryTransactionRecordCodec.WithTransactionalParticipant(record, observed, DateTimeOffset.UtcNow);
                 return Task.FromResult(record);
             },
@@ -938,14 +954,67 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             try
             {
                 var result = ProjectAggregate(record, adapters, MultiMemoryOutcome.RolledBack, ordered, null, null, null, request);
-                try { DeleteIfPresent(directory, MultiMemoryTransactionTransition.RecordDeleted); }
+                try { if (preparedPublicationAttempted) DeleteIfPresent(directory, MultiMemoryTransactionTransition.RecordDeleted); }
                 catch (Exception) { failure = MultiMemoryFailure.Cleanup; }
                 if (failure is null) return result;
             }
             catch (MultiMemoryParticipantMismatchException) { failure = MultiMemoryFailure.Ambiguous; }
         }
+        RetainUnresolvedRollback(record, directory, extensions);
         return ProjectAggregate(record, adapters, MultiMemoryOutcome.RecoveryRequired, ordered, failure,
             "Pre-decision rollback could not be proven complete.", SafeRecordPath(directory), request);
+    }
+
+    private static TransactionalParticipantRecoveryState ValidateAdmittedState(MultiMemoryTransactionRecord record,
+        IMultiMemoryParticipantAdapter adapter, AdmittedExtension admission, TransactionalParticipantRecoveryState? state)
+    {
+        var request = admission.Request;
+        if (state is null || adapter.Subject != request.Address.Value || adapter.Scope != record.Scope ||
+            adapter.OperationId != request.OperationId || adapter.Kind != request.Kind || adapter.EvidencePath != admission.EvidencePath ||
+            state.TransactionId != record.TransactionId || state.Scope != record.Scope || state.Address != request.Address.Value ||
+            state.OperationId != request.OperationId || state.Kind != request.Kind || state.ParticipantIdentity != request.ParticipantIdentity ||
+            state.ContractVersion != request.ContractVersion || state.OrderingKey != request.OrderingKey ||
+            !DictionariesMatch(state.Payload, request.Payload) || !DictionariesMatch(state.Metadata, request.Metadata) ||
+            state.EvidenceReference != admission.EvidencePath && !HasProtectedFailureEvidence(state) ||
+            !TransactionalParticipantValidation.SafeReference(state.EvidenceKind!) || !TransactionalParticipantValidation.SafeReference(state.EvidenceVersion!))
+            throw new MultiMemoryParticipantMismatchException();
+        return state;
+    }
+
+    // Scope admission is held. Preserve any existing decision or uncertain evidence in place.
+    private static void RetainUnresolvedRollback(MultiMemoryTransactionRecord record, string directory,
+        IReadOnlyDictionary<IMultiMemoryParticipantAdapter, AdmittedExtension> extensions)
+    {
+        string path = MultiMemoryTransactionRecordCodec.GetPath(directory);
+        try
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    throw new MultiMemoryTransactionRecordException("Unresolved rollback has an unsafe coordinator evidence location.",
+                        MultiMemoryFailure.Unsafe, transactionId: record.TransactionId, expectedScope: record.Scope);
+                return;
+            }
+            catch (FileNotFoundException) { }
+
+            var states = (record.TransactionalParticipants ?? []).ToDictionary(item => item.ParticipantIdentity, StringComparer.Ordinal);
+            if (states.Count != extensions.Count) throw new MultiMemoryParticipantMismatchException();
+            foreach (var (adapter, admission) in extensions)
+                ValidateAdmittedState(record, adapter, admission, states.GetValueOrDefault(admission.Request.ParticipantIdentity!));
+
+            var protectedRecord = MultiMemoryTransactionRecordCodec.WithState(record, MultiMemoryTransactionState.RecoveryRequired, DateTimeOffset.UtcNow);
+            MultiMemoryTransactionRecordCodec.Write(directory, protectedRecord);
+        }
+        catch (MultiMemoryParticipantMismatchException error)
+        {
+            throw new MultiMemoryTransactionRecordException("Unresolved rollback has no complete validated participant snapshot.",
+                MultiMemoryFailure.Inconsistent, error, record.TransactionId, record.Scope);
+        }
+        catch (Exception error) when (error is not MultiMemoryTransactionRecordException and not OperationCanceledException)
+        {
+            throw new MultiMemoryTransactionRecordException("Unresolved rollback evidence could not be confirmed on disk.",
+                MultiMemoryFailure.ReplayIoFailed, error, record.TransactionId, record.Scope);
+        }
     }
 
     private void Publish(string directory, MultiMemoryTransactionRecord record, MultiMemoryTransactionTransition transition)
@@ -1018,16 +1087,17 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             throw new MultiMemoryParticipantMismatchException();
     }
 
+    private static bool HasProtectedFailureEvidence(TransactionalParticipantRecoveryState snapshot) =>
+        snapshot.LifecycleState == TransactionalParticipantLifecycleState.Ambiguous && snapshot.Ambiguous &&
+        snapshot.QuarantineState == TransactionalQuarantineState.Quarantined && snapshot.LastFailureCode is not null &&
+        snapshot.EvidenceReference is not null && TransactionalParticipantValidation.SafeReference(snapshot.EvidenceReference) &&
+        TransactionalParticipantValidation.SafeReference(snapshot.EvidenceKind!) && TransactionalParticipantValidation.SafeReference(snapshot.EvidenceVersion!);
+
     private static void ValidateRehydratedAdapter(TransactionalParticipantRecoveryState state,
         IMultiMemoryParticipantAdapter adapter, TransactionalParticipantRecoveryState? snapshot, bool afterCallback = false)
     {
         if (snapshot is null) throw new MultiMemoryParticipantMismatchException();
-        bool protectedEvidence = afterCallback && snapshot.LifecycleState == TransactionalParticipantLifecycleState.Ambiguous &&
-            snapshot.Ambiguous && snapshot.QuarantineState == TransactionalQuarantineState.Quarantined &&
-            snapshot.LastFailureCode is not null && snapshot.EvidenceReference is not null &&
-            TransactionalParticipantValidation.SafeReference(snapshot.EvidenceReference) &&
-            TransactionalParticipantValidation.SafeReference(snapshot.EvidenceKind!) &&
-            TransactionalParticipantValidation.SafeReference(snapshot.EvidenceVersion!);
+        bool protectedEvidence = afterCallback && HasProtectedFailureEvidence(snapshot);
         if (adapter.Scope != state.Scope || adapter.Subject != state.Address ||
             adapter.OperationId != state.OperationId || adapter.Kind != state.Kind ||
             !MultiMemoryParticipantOutcome.IsSafeEvidencePath(adapter.EvidencePath) || adapter.EvidencePath != state.EvidenceReference ||

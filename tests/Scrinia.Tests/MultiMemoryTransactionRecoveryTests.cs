@@ -229,8 +229,10 @@ public sealed class MultiMemoryTransactionRecoveryTests
         }
     }
 
-    [Fact]
-    public async Task LegacySubsetRequiresReverificationBeforeFullPublication()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacySubsetRequiresReverificationBeforeFullPublication(bool rejected)
     {
         using var store = CreateStore();
         const string scope = "local:notes";
@@ -238,6 +240,13 @@ public sealed class MultiMemoryTransactionRecoveryTests
         string journal = MultiMemoryTransactionRecordCodec.GetPath(dir);
         byte[] bytes = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(ParticipantJournalFixturePath())!, "transaction-partial-v1.json"));
         Assert.Equal("CE413B4748CD7D2A13B2418AB360E9A4B44029713600F03941162D3D5DFD752B", Convert.ToHexString(SHA256.HashData(bytes)));
+        if (rejected)
+        {
+            var subset = System.Text.Json.Nodes.JsonNode.Parse(bytes)!;
+            var mixed = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(ParticipantJournalFixturePath()))!;
+            subset["rejectedTransactionalParticipants"] = mixed["rejectedTransactionalParticipants"]!.DeepClone();
+            bytes = System.Text.Encoding.UTF8.GetBytes(subset.ToJsonString());
+        }
         File.WriteAllBytes(journal, bytes);
         var record = MultiMemoryTransactionRecordCodec.Read(dir, scope);
         Assert.Single(record.CompletedParticipants!);
@@ -258,15 +267,27 @@ public sealed class MultiMemoryTransactionRecoveryTests
             point == MultiMemoryTransactionTransition.RecordDeleted ? new IOException("hold full proof") : null;
         try
         {
-            Assert.Equal(MultiMemoryOutcome.CommittedCleanupPending, (await coordinator.RecoverAsync(scope)).Outcome);
+            var pending = await coordinator.RecoverAsync(scope);
+            Assert.Equal(MultiMemoryOutcome.CommittedCleanupPending, pending.Outcome);
+            Assert.Equal(rejected ? ["rejected-plugin"] : Array.Empty<string>(), pending.NonAdmittedParticipants.Select(p => p.ParticipantIdentity));
+            Assert.All(pending.Participants, p => Assert.True(p.Committed));
             Assert.Equal(["a", "b"], adapters.Select(a => a.Subject));
             Assert.All(adapters, a => Assert.Equal(1, a.Verifications));
             var full = MultiMemoryTransactionRecordCodec.Read(dir, scope);
-            Assert.True(new TransactionMaintenanceAdapter().Project(full, scope).IsTerminalAndVerified);
+            Assert.True(MultiMemoryTransactionRecordCodec.HasCompleteProof(full));
+            var maintenance = new TransactionMaintenanceAdapter();
+            var projection = maintenance.Project(full, scope);
+            Assert.Equal(!rejected, projection.IsTerminalAndVerified);
+            Assert.Equal(!rejected, maintenance.EvaluateCleanup(projection, new HashSet<string>()).Eligible);
+            Assert.Equal(record.RejectedTransactionalParticipants?.Select(p => p.ParticipantIdentity),
+                full.RejectedTransactionalParticipants?.Select(p => p.ParticipantIdentity));
             Assert.Equal(["a", "b"], full.CompletedParticipants!.Select(p => p.Subject));
         }
         finally { MultiMemoryTransactionCoordinator.FailureInjector.Value = previous; }
-        Assert.Equal(MultiMemoryOutcome.Committed, (await coordinator.RecoverAsync(scope)).Outcome);
+        var completed = await coordinator.RecoverAsync(scope);
+        Assert.Equal(MultiMemoryOutcome.Committed, completed.Outcome);
+        Assert.Equal(rejected ? ["rejected-plugin"] : Array.Empty<string>(), completed.NonAdmittedParticipants.Select(p => p.ParticipantIdentity));
+        Assert.All(adapters, a => Assert.Equal(1, a.Verifications));
         Assert.False(File.Exists(journal));
     }
 
