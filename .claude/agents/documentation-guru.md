@@ -84,7 +84,7 @@ You are not just transcribing information — you are an author shaping how deve
 
 # Persistent Agent Memory
 
-You have a persistent, file-based memory system at `C:\SynologyDrive\Source\repos\workspace-scrinia\Scrinia\.claude\agent-memory\documentation-guru\`. This directory already exists — write to it directly with the Write tool (do not run mkdir or check for its existence).
+Keep persistent agent notes in `.claude/agent-memory/documentation-guru/`, relative to the active workspace root. Create the directory if needed and permitted by the workspace instructions. Follow AGENTS.md and the configured Scrinia memory guidance; never reuse a path from another checkout.
 
 You should build up this memory system over time so that future conversations can have a complete picture of who the user is, how they'd like to collaborate with you, what behaviors to avoid or repeat, and the context behind the work the user gives you.
 
