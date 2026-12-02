@@ -9,6 +9,8 @@ NUL
 # Test output
 TestResults/
 *.trx
+__pycache__/
+*.pyc
 
 # IDE / OS
 *.user
@@ -37,6 +39,8 @@ scrinia-test/
 .fake
 .env
 /cmds.txt
+# Machine-specific MCP paths and approval policy; portable agent definitions remain tracked.
+/.codex/config.toml
 
 # Planning Reports
 docs/reports
