@@ -365,6 +365,19 @@ class OfficialHarnessTests(unittest.TestCase):
                 with self.assertRaisesRegex(BridgeError, "METHOD_IDENTITY_MISMATCH"):
                     load_memory(io_path(saved), {"memory_type": "scrinia", "memory_params": params})
 
+    def test_saved_memory_rejects_changed_token_accounting_policy(self):
+        from batching import TOKEN_ACCOUNTING_POLICY
+        from unittest.mock import patch
+        memory = self.committed_memory()
+        saved = self.root / "saved"
+        memory.save_memory(io_path(saved))
+        params = self.params("relocated")
+        params["expected_history"] = [{"id":"invented","sourceHash":"b"*64}]
+        with patch.dict(TOKEN_ACCOUNTING_POLICY, {"imageMinPixels": 2097152}):
+            with patch("bridge.WorkerBridge.run", return_value={}):
+                with self.assertRaisesRegex(BridgeError, "METHOD_IDENTITY_MISMATCH"):
+                    load_memory(saved, {"memory_type":"scrinia", "memory_params":params})
+
     def test_bundle_refuses_uncertainty_missing_assets_and_fingerprint_changes(self):
         memory = self.committed_memory()
         saved = self.root / "saved"

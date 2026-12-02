@@ -6,6 +6,36 @@ namespace Scrinia.LongMemEvalV2.Worker.Tests;
 
 public sealed class ProtocolTests
 {
+    [Theory]
+    [InlineData("protocol-learn.json")]
+    [InlineData("protocol-retrieve.json")]
+    public void Configured_long_request_and_episode_deadlines_are_accepted(string fixture)
+    {
+        var json = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, fixture))
+            .Replace("C:/lme-fixture", Path.GetTempPath().Replace("\\", "/").TrimEnd('/') + "/lme-fixture", StringComparison.Ordinal);
+        var node = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        node["configuration"]!["networkTimeoutSeconds"] = 900;
+        node["configuration"]!["episodeSeconds"] = 1800;
+        var request = WorkerProtocol.Parse(node.ToJsonString());
+        Assert.Equal(900, request.Configuration.NetworkTimeoutSeconds);
+        Assert.Equal(1800, request.Configuration.EpisodeSeconds);
+        Assert.Equal(16384, request.Configuration.MaxOutputTokens);
+    }
+
+    [Theory]
+    [InlineData("protocol-learn.json", 0)]
+    [InlineData("protocol-learn.json", 901)]
+    [InlineData("protocol-retrieve.json", 0)]
+    [InlineData("protocol-retrieve.json", 901)]
+    public void Network_timeout_outside_supported_bounds_is_rejected(string fixture, int seconds)
+    {
+        var json = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, fixture))
+            .Replace("C:/lme-fixture", Path.GetTempPath().Replace("\\", "/").TrimEnd('/') + "/lme-fixture", StringComparison.Ordinal);
+        var node = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        node["configuration"]!["networkTimeoutSeconds"] = seconds;
+        Assert.Throws<InvalidDataException>(() => WorkerProtocol.Parse(node.ToJsonString()));
+    }
+
     private static string Fixture => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "protocol-retrieve.json"))
         .Replace("C:/lme-fixture", Path.GetTempPath().Replace("\\", "/").TrimEnd('/') + "/lme-fixture", StringComparison.Ordinal);
 

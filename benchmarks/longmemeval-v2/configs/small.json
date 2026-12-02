@@ -39,8 +39,8 @@
         "topK": 20,
         "thinking": true,
         "maxOutputTokens": 16384,
-        "networkTimeoutSeconds": 180,
-        "episodeSeconds": 300,
+        "networkTimeoutSeconds": 900,
+        "episodeSeconds": 1800,
         "maxModelRequests": 40,
         "maxAttempts": 5
       },
@@ -107,8 +107,8 @@
         "topK": 20,
         "thinking": true,
         "maxOutputTokens": 16384,
-        "networkTimeoutSeconds": 180,
-        "episodeSeconds": 300,
+        "networkTimeoutSeconds": 900,
+        "episodeSeconds": 1800,
         "maxModelRequests": 40,
         "maxAttempts": 5
       },

@@ -3,6 +3,7 @@ import argparse
 import copy
 import hashlib
 import importlib.metadata
+import io
 import json
 import os
 from pathlib import Path
@@ -15,8 +16,11 @@ import zipfile
 from filesystem import io_path, canonical_path, canonical_paths
 from experiment_config import UPSTREAM_REVISION, validate_experiment, method_fingerprint
 from run_scrinia import upstream_hashes
+from dataset_bindings import dataset_tree
+from freeze_progress import Progress, advance
 
 MODEL = "unsloth/Qwen3.5-9B-MTP-GGUF:BF16"
+SERVED_MODELS = {MODEL, "unsloth/Qwen3.5-9B-MTP-GGUF"}
 HERE = Path(__file__).resolve().parent
 EXECUTING_SOURCE_ROOT = HERE.parents[1]
 EXCLUDED = {"bin", "obj", "__pycache__", ".git", ".scrinia", "artifacts", "node_modules"}
@@ -27,6 +31,8 @@ def digest(path):
     with io_path(path).open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(block)
+            advance(path, len(block))
+    advance(path, complete=True)
     return result.hexdigest()
 
 def read(path):
@@ -36,6 +42,10 @@ def write(path, value):
     io_path(path).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 def tree(root, source=False):
+    with Progress("source" if source else "tree", root):
+        return _tree(root, source)
+
+def _tree(root, source=False):
     root = canonical_path(io_path(root).resolve())
     if not io_path(root).is_dir() or io_path(root).is_symlink():
         raise ValueError("A frozen directory is missing or linked.")
@@ -114,7 +124,7 @@ def resolve_pair(value):
         raise ValueError("The source image and query isolation policies must be explicit.")
     deployment = result["deployment"]
     if (not isinstance(deployment, dict) or set(deployment) != {"precision", "mtp", "hardware",
-            "reader_thinking_default", "model_revision"} or deployment["precision"] != "BF16" or deployment["mtp"] is not True):
+            "reader_thinking_default", "model_revision"} or deployment["precision"] != "BF16" or type(deployment["mtp"]) is not bool):
         raise ValueError("Declare the BF16 MTP deployment and unresolved deployment evidence.")
     if not isinstance(result["exposure_log"], list) or not isinstance(result["measurements"], list):
         raise ValueError("Exposure and measurement logs must be lists.")
@@ -127,11 +137,12 @@ def resolve_pair(value):
         config = validate_experiment(config)
         controller = config["controller"]
         expected = {"temperature": 0.6, "topP": 0.95, "topK": 20, "thinking": True,
-                    "maxOutputTokens": 16384, "networkTimeoutSeconds": 180, "episodeSeconds": 300,
+                    "maxOutputTokens": 16384, "networkTimeoutSeconds": 900, "episodeSeconds": 1800,
                     "maxModelRequests": 40, "maxAttempts": 5}
         if (config["domain"] != domain or config["tier"] != "small"
                 or any(type(controller[k]) is not type(v) or controller[k] != v for k, v in expected.items())
-                or controller["model"] != MODEL or config["reader"]["model"] != MODEL
+                or controller["model"] not in SERVED_MODELS
+                or config["reader"]["model"] != controller["model"]
                 or config["judge"]["model"] != "gpt-5.2"):
             raise ValueError("The initial small-tier model identities and operating point are binding.")
         if config["judge"]["api_key_env"] == controller["apiKeyEnvironmentVariable"]:
@@ -155,6 +166,45 @@ def resolve_pair(value):
             raise ValueError("Paired domains must use one identical operating point.")
     return result
 
+def _pinned_upstream_hashes(root):
+    # Read immutable Git objects in one batch. A clean-status check followed by
+    # hashing the working tree alone cannot authenticate a concurrent edit.
+    command = ["git", "--no-replace-objects", "-C", str(root)]
+    listing = subprocess.check_output([*command, "ls-tree", "-r", "-z", "--full-tree",
+        UPSTREAM_REVISION, "--", "evaluation", "memory_modules", "data", "leaderboard"])
+    entries = []
+    for entry in listing.split(b"\0"):
+        if not entry:
+            continue
+        header, name = entry.split(b"\t", 1)
+        if not name.endswith(b".py"):
+            continue
+        mode, kind, oid = header.split()
+        if mode not in (b"100644", b"100755") or kind != b"blob":
+            raise ValueError("The pinned upstream contains a non-regular Python source.")
+        entries.append((name.decode("utf-8"), oid))
+    if not entries:
+        raise ValueError("The pinned upstream has no Python source files.")
+    objects = io.BytesIO(subprocess.check_output([*command, "cat-file", "--batch"],
+        input=b"".join(oid + b"\n" for _, oid in entries)))
+    result = {}
+    for name, oid in entries:
+        header = objects.readline().split()
+        if len(header) != 3 or header[:2] != [oid, b"blob"]:
+            raise ValueError("Unable to read pinned upstream source object.")
+        size = int(header[2])
+        source = objects.read(size)
+        if len(source) != size or objects.read(1) != b"\n":
+            raise ValueError("Incomplete pinned upstream source object.")
+        hashes = {hashlib.sha256(source).hexdigest()}
+        # Git may check LF text out as CRLF on Windows. No other source change
+        # is accepted, and the actual bytes remain bound in the manifest.
+        if b"\r\n" not in source:
+            hashes.add(hashlib.sha256(source.replace(b"\n", b"\r\n")).hexdigest())
+        result[name] = hashes
+    return result
+
+
 def verify_upstream(root, expected=None):
     revision = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
     if revision != UPSTREAM_REVISION:
@@ -166,6 +216,9 @@ def verify_upstream(root, expected=None):
     if changed.strip():
         raise ValueError("Official upstream source tree changed or contains untracked inputs.")
     actual = upstream_hashes(root)
+    pinned = _pinned_upstream_hashes(root)
+    if actual.keys() != pinned.keys() or any(actual[name] not in pinned[name] for name in actual):
+        raise ValueError("Official source differs from the pinned upstream revision.")
     if not actual or (expected is not None and actual != expected):
         raise ValueError("Official upstream source files changed.")
     return actual
@@ -185,12 +238,28 @@ def estimate_measurements(measurements):
             "performance_evidence": "measured" if selected and all(r["provider"] == "real" for r in selected) else "synthetic-only" if selected else "unknown"}
     return result
 
-def _bindings(pair):
+def _bindings(pair, upstream_files):
     paths = {pair["guide_path"]}
-    trees = {pair["source_root"]: tree(Path(pair["source_root"]), source=True)}
+    # Reuse only within this capture. Every later verification reads the bytes again.
+    captured = {}
+    def capture(root, source=False):
+        key = (os.path.normcase(os.path.abspath(root)), source)
+        if key not in captured:
+            captured[key] = tree(Path(root), source=source)
+        return captured[key]
+    trees, datasets, grouped = {}, {}, {}
     for config in pair["experiments"].values():
-        trees[config["data"]["root"]] = tree(Path(config["data"]["root"]))
-        trees[config["processor"]["assets"]] = tree(Path(config["processor"]["assets"]))
+        root = config["data"]["root"]
+        key = os.path.normcase(os.path.abspath(root))
+        grouped.setdefault(key, []).append(config)
+    for configs in grouped.values():
+        root = configs[0]["data"]["root"]
+        data = dataset_tree(root, configs, pair["upstream_root"], digest,
+            upstream_files["memory_modules/trajectory_store.py"])
+        for config in configs:
+            datasets[config["data"]["root"]] = data
+    for config in pair["experiments"].values():
+        trees[config["processor"]["assets"]] = capture(config["processor"]["assets"])
         learning = config["memory"]["learning"]
         paths.add(learning["tool_catalog_path"])
         for argument in [*config["memory"]["worker_command"], learning["mcp_executable"], *learning["mcp_prefix_arguments"]]:
@@ -203,18 +272,26 @@ def _bindings(pair):
                     continue
             if io_path(path).is_file():
                 # Capture all sibling DLLs, .deps/runtimeconfig, resources and script modules.
-                trees[str(path.parent)] = tree(path.parent)
-    return {"files": {p: digest(Path(p)) for p in sorted(paths)}, "trees": trees}
+                trees[str(path.parent)] = capture(path.parent)
+    files = {p: digest(Path(p)) for p in sorted(paths)}
+    # Check source last so edits during a long data scan cannot escape the final pass.
+    # The filtered archive must not replace a full runtime tree at the same root.
+    source = capture(pair["source_root"], source=True)
+    return {"files": files, "trees": trees, "datasets": datasets, "source": source}
 
 def freeze_experiment(value, output_dir):
-    pair = resolve_pair(value)
-    upstream = verify_upstream(Path(pair["upstream_root"]))
+    with Progress("resolve-config"):
+        pair = resolve_pair(value)
+    with Progress("verify-upstream"):
+        upstream = verify_upstream(Path(pair["upstream_root"]))
     output = Path(output_dir).absolute()
     if io_path(output).exists():
         raise ValueError("Freeze output directory must be new.")
-    bindings = _bindings(pair)
-    dependencies = dependency_inventory()
-    source = tree(Path(pair["source_root"]), source=True)
+    with Progress("freeze-capture"):
+        bindings = _bindings(pair, upstream)
+    with Progress("dependencies"):
+        dependencies = dependency_inventory()
+    source = bindings["source"]
     if not source:
         raise ValueError("Source archive cannot be empty.")
     io_path(output).mkdir(parents=True)
@@ -223,14 +300,18 @@ def freeze_experiment(value, output_dir):
         write(output / (domain + ".json"), config)
     write(output / "dependencies.json", dependencies)
     io_path(output / "requirements.lock").write_text("\n".join(dependencies["packages"]) + "\n", encoding="utf-8")
-    with zipfile.ZipFile(io_path(output / "source.zip"), "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with Progress("source-archive"), zipfile.ZipFile(io_path(output / "source.zip"), "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(source):
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(info, io_path(Path(pair["source_root"]) / name).read_bytes())
+            path = Path(pair["source_root"]) / name
+            data = io_path(path).read_bytes()
+            archive.writestr(info, data)
+            advance(path, len(data), complete=True)
     # Re-read all inputs after archive/dependency work, refusing a moving snapshot.
-    if _bindings(pair) != bindings or tree(Path(pair["source_root"]), source=True) != source:
-        raise ValueError("Freeze inputs changed during capture.")
+    with Progress("freeze-revalidate"):
+        if _bindings(pair, upstream) != bindings:
+            raise ValueError("Freeze inputs changed during capture.")
     write(output / "estimates.json", estimate_measurements(pair["measurements"]))
     description = (HERE / "SYSTEM_DESCRIPTION.template.md").read_text(encoding="utf-8")
     description += "\n\nFrozen configuration and exposure log:\n\n```json\n" + json.dumps(pair, indent=2, sort_keys=True) + "\n```\n"
@@ -254,13 +335,19 @@ def verify_frozen(folder):
             raise ValueError("Frozen output changed: " + name)
     pair = read(folder / "resolved_pair.json")
     require_executing_source_root(pair["source_root"])
-    if _bindings(pair) != manifest["bindings"]:
-        raise ValueError("Frozen source, payload, catalog, data or processor changed.")
+    # Dataset closure discovery executes this helper; authenticate before import.
+    # Keep the final check too, detecting changes during the capture.
+    with Progress("verify-upstream"):
+        upstream = verify_upstream(Path(pair["upstream_root"]), manifest["upstream_files"])
+    with Progress("verify-bindings"):
+        if _bindings(pair, upstream) != manifest["bindings"]:
+            raise ValueError("Frozen source, payload, catalog, data or processor changed.")
     if resolve_pair(pair) != pair:
         raise ValueError("Resolved configuration changed.")
     dependencies = read(folder / "dependencies.json")
-    if dependency_inventory() != dependencies:
-        raise ValueError("Python dependency payload changed.")
+    with Progress("verify-dependencies"):
+        if dependency_inventory() != dependencies:
+            raise ValueError("Python dependency payload changed.")
     verify_upstream(Path(pair["upstream_root"]), manifest["upstream_files"])
     return manifest
 

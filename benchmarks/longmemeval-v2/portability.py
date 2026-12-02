@@ -37,7 +37,7 @@ def _command(arguments):
 
 def method_identity(params):
     from experiment_config import _DEFAULT_CONTROLLER
-    from batching import catalog_hash
+    from batching import catalog_hash, TOKEN_ACCOUNTING_POLICY
     from trajectory_input import PROCESSOR_REVISION
     settings = params.get("learning")
     required = {"mcp_executable", "mcp_prefix_arguments", "processor_assets", "tool_catalog_path", "served_context_tokens"}
@@ -61,6 +61,11 @@ def method_identity(params):
             "storagePolicy": {"version": 1, "maxChunkUtf16": 7900, "sourceRecords": "deterministic-surrogate-safe",
                               "derivedNotes": "guarded-explicit-chunks", "publicRecallContentChars": 7992},
             "historyPolicy": {"version": 1, "identity": "ordered-id-logical-source-and-image-hash"},
+            "tokenAccountingPolicy": copy.deepcopy(TOKEN_ACCOUNTING_POLICY),
+            "learningCallPolicy": {"version": 2, "citationIds": "explicit-batch-source-id-allowlist",
+                                   "validation": "whole-response-before-any-dispatch",
+                                   "replacement": "reject-before-dispatch-with-bounded-correction",
+                                   "maxRejectedResponseRepairsPerEpisode": 2},
             "batchPolicy": {"inputTokens": 24576, "fragmentTokens": 4096, "images": 4,
                             "operationOverheadEpisodes": 2}}
 

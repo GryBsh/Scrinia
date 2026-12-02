@@ -13,7 +13,7 @@ _DEFAULT_CONTROLLER = {
     "model": "unsloth/Qwen3.5-9B-MTP-GGUF:BF16",
     "apiKeyEnvironmentVariable": "SCRINIA_CONTROLLER_API_KEY",
     "temperature": 0.6, "topP": 0.95, "topK": 20, "thinking": True,
-    "maxOutputTokens": 16384, "networkTimeoutSeconds": 180, "episodeSeconds": 300,
+    "maxOutputTokens": 16384, "networkTimeoutSeconds": 900, "episodeSeconds": 1800,
     "maxModelRequests": 40, "maxAttempts": 5,
 }
 
@@ -70,8 +70,9 @@ def validate_experiment(value):
     if value["judge"]["reasoning_effort"] != "medium" or value["judge"]["max_completion_tokens"] != 4096:
         raise ValueError("The official judge operating point must be explicit and unchanged.")
     _keys(value["limits"], ("limit", "question_ids", "prompt_build_max_workers", "reader_max_concurrent_requests"))
-    if value["limits"]["prompt_build_max_workers"] != 1 or value["limits"]["reader_max_concurrent_requests"] != 1:
-        raise ValueError("This operating point requires one prompt worker and one reader request.")
+    for field in ("prompt_build_max_workers", "reader_max_concurrent_requests"):
+        if type(value["limits"][field]) is not int or value["limits"][field] not in (1, 2):
+            raise ValueError("Prompt and reader concurrency must each be an integer of one or two.")
     if value["mode"] == "submission" and (value["limits"]["limit"] is not None or value["limits"]["question_ids"] is not None):
         raise ValueError("Submission runs forbid question limits and question-ID selection.")
     if value["limits"]["limit"] is not None and (type(value["limits"]["limit"]) is not int or value["limits"]["limit"] <= 0):

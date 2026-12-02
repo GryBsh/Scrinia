@@ -71,7 +71,7 @@ public sealed class FinalReviewRegressionTests
         using var fixture = new LearningIntegrationTests.LearningFixture();
         var learn=await fixture.RequestAsync();
         var client=new RetrievalTests.Client((_,_)=>new ChatResponse(new ChatMessage(ChatRole.Assistant,
-            "Done.")) {ModelId=model,FinishReason=ChatFinishReason.Stop});
+            "Done.")) {ModelId=model,FinishReason=ChatFinishReason.Stop,Usage=new(){InputTokenCount=500,OutputTokenCount=10}});
         await Assert.ThrowsAnyAsync<Exception>(()=>new TrajectoryLearner(_=>client).LearnAsync(learn,CancellationToken.None));
         Assert.False(Directory.Exists(Path.Combine(learn.StagingPath,"catalogs")));
         Assert.DoesNotContain("tool-intent",File.ReadAllText(learn.Paths.EventLogPath));
@@ -127,7 +127,7 @@ public sealed class FinalReviewRegressionTests
         var call=new AIFunctionArguments(args.ToDictionary(p=>p.Key,p=>(object?)p.Value));
         LearningInstructions.Guard("trajectory-hash",["source-id"])("remember",call);
         Assert.Contains("{\"kind\":\"memory\",\"path\":\"/source/...\",\"chunks\":[1]}",RetrievalInstructions.Text);
-        Assert.Contains("must match that source record",RetrievalInstructions.Text);
+        Assert.Contains("copy both its sourceId and its stateIndex",RetrievalInstructions.Text);
         int[] exampleChunks=[1];
         foreach(string path in new[]{"/derived/hash/note","/source/hash/trajectory"})
             EvidenceSelection.Parse(JsonSerializer.Serialize(new {references=new[]{new {kind="memory",path,chunks=exampleChunks}}})).Validate([]);
@@ -156,7 +156,7 @@ public sealed class FinalReviewRegressionTests
                 ["path"]=path,["description"]="oversized",
                 ["content"]=JsonSerializer.SerializeToElement(new[]{new string('x',7901)}),
                 ["attributes"]=JsonSerializer.SerializeToElement(new {source=new[]{learn.Fragments[0].SourceId}})
-            })])) {ModelId="synthetic",FinishReason=ChatFinishReason.ToolCalls};
+            })])) {ModelId="synthetic",FinishReason=ChatFinishReason.ToolCalls,Usage=new(){InputTokenCount=500,OutputTokenCount=2000}};
         await Assert.ThrowsAsync<InvalidDataException>(()=>new TrajectoryLearner(_=>new RetrievalTests.Client((_,_)=>response)).LearnAsync(learn,CancellationToken.None));
         Assert.Null(await new FileMemoryStore(learn.Paths.Workspace).ReadAsync(MemoryAddress.Parse(path)));
         Assert.False(Directory.Exists(Path.Combine(learn.StagingPath,"catalogs")));
@@ -176,7 +176,7 @@ public sealed class FinalReviewRegressionTests
                 ["path"]=path,["description"]="valid",
                 ["content"]=JsonSerializer.SerializeToElement(ValidNote),
                 ["attributes"]=JsonSerializer.SerializeToElement(new {source=new[]{learn.Fragments[0].SourceId}})
-            })])) {ModelId=model,FinishReason=ChatFinishReason.ToolCalls};
+            })])) {ModelId=model,FinishReason=ChatFinishReason.ToolCalls,Usage=new(){InputTokenCount=500,OutputTokenCount=50}};
         var failure=await Assert.ThrowsAsync<BenchmarkFailureException>(()=>new TrajectoryLearner(_=>new RetrievalTests.Client((_,_)=>response)).LearnAsync(learn,CancellationToken.None));
         Assert.Equal(BenchmarkFailureCode.MODEL_DRIFT,failure.Code);
         Assert.Null(await new FileMemoryStore(learn.Paths.Workspace).ReadAsync(MemoryAddress.Parse(path)));

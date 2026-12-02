@@ -68,21 +68,31 @@ public sealed class ModelClientFactoryTests
         }
     }
 
-    [Fact]
-    public void Requests_use_the_explicit_network_timeout_instead_of_the_sdk_default()
+    [Theory]
+    [InlineData(180)]
+    [InlineData(900)]
+    public void Requests_use_the_configured_network_timeout_instead_of_the_sdk_default(int seconds)
     {
         var variable = "BENCH_TEST_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(variable, "offline-placeholder");
         try
         {
-            using var client = ModelClientFactory.Create(
-                ObservedChatClientTests.Settings with { ApiKeyEnvironmentVariable = variable });
+            var settings = ObservedChatClientTests.Settings with
+                { ApiKeyEnvironmentVariable = variable, NetworkTimeoutSeconds = seconds };
+            using var client = ModelClientFactory.Create(settings);
             var sdk = Assert.IsType<OpenAI.Chat.ChatClient>(client.GetService<OpenAI.Chat.ChatClient>());
             using var request = sdk.Pipeline.CreateMessage();
-            Assert.Equal(TimeSpan.FromSeconds(180), request.NetworkTimeout);
+            Assert.Equal(TimeSpan.FromSeconds(seconds), request.NetworkTimeout);
         }
         finally { Environment.SetEnvironmentVariable(variable, null); }
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Nonpositive_network_timeout_is_rejected(int seconds)
+        => Assert.Throws<ArgumentOutOfRangeException>(() => ModelClientFactory.Create(
+            ObservedChatClientTests.Settings with { NetworkTimeoutSeconds = seconds }));
 
     [Fact]
     public void Missing_named_credential_fails_before_creating_a_client()

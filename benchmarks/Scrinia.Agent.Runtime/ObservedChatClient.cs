@@ -8,13 +8,18 @@ namespace Scrinia.Agent.Benchmarks;
 
 public sealed class ObservedChatClient(IChatClient inner, ModelSettings settings, RunLimits limits,
     IRunEvents events, string phase, string? expectedModelId = null, TimeProvider? timeProvider = null,
-    bool? enableResponseRecovery = null, bool? enableThinking = null, Action<ChatResponse>? validateResponse = null) : DelegatingChatClient(inner)
+    bool? enableResponseRecovery = null, bool? enableThinking = null, Action<ChatResponse>? validateResponse = null,
+    Action<ChatResponse>? validateObservedResponse = null, bool preserveReasoningHistory = false,
+    Func<ChatResponse, FinalResponseRepair?>? getFinalResponseRepair = null,
+    ToolCallRepairPolicy? toolCallRepairPolicy = null) : DelegatingChatClient(inner)
 {
     // Null retains the legacy V1 observer policy, including its judge behavior.
     // Runtime episodes always supply a policy explicitly, independent of phase names.
     private readonly bool _recoverReasoning = enableResponseRecovery ?? true;
     private readonly bool _recoverTruncatedCalls = enableResponseRecovery ?? (phase is "learn" or "answer");
     private bool _observedIdentity;
+    private bool _finalResponseRepairUsed;
+    private int _toolCallRepairs;
     private readonly EpisodeBudget _budget = new(limits.MaxModelTurnsPerEpisode);
     private long? _inputTokens = 0;
     private long? _outputTokens = 0;
@@ -26,6 +31,7 @@ public sealed class ObservedChatClient(IChatClient inner, ModelSettings settings
         CancellationToken cancellationToken = default)
     {
         var history = messages.ToArray();
+        if (preserveReasoningHistory) history = ReasoningHistory.PreserveCurrentTurn(history);
         var actual = options?.Clone() ?? new ChatOptions();
         actual.ModelId = settings.Model;
         actual.Temperature = settings.Temperature;
@@ -37,6 +43,7 @@ public sealed class ObservedChatClient(IChatClient inner, ModelSettings settings
             ? _ => ModelClientFactory.CreateSamplingOptions(settings.TopK, enableThinking) : null;
         bool recovering = false;
         bool responseRetried = false;
+        bool requireRepairedCalls = false;
         try
         {
             for (int attempt = 1; ; attempt++)
@@ -52,7 +59,9 @@ public sealed class ObservedChatClient(IChatClient inner, ModelSettings settings
                     if (settings.TopP is { } topP) w.WriteNumber("topP", topP);
                     if (settings.TopK is { } topK) w.WriteNumber("topK", topK);
                     w.WriteNumber("maxOutputTokens", settings.MaxOutputTokens);
+                    w.WriteNumber("networkTimeoutSeconds", settings.NetworkTimeoutSeconds);
                     if (enableThinking is { } thinking) w.WriteBoolean("enableThinking", thinking);
+                    if (preserveReasoningHistory) w.WriteBoolean("preserveReasoningHistory", true);
                     w.WriteString("instructions", actual.Instructions);
                     w.WritePropertyName("messages");
                     ChatEvidence.WriteMessages(w, history);
@@ -118,6 +127,9 @@ public sealed class ObservedChatClient(IChatClient inner, ModelSettings settings
                     throw new BenchmarkFailureException(BenchmarkFailureCode.MODEL_DRIFT, "Reported model identity changed before tool dispatch.");
                 ReportedModelId = response.ModelId;
                 _observedIdentity = true;
+                // Accounting and other observation policies see the recorded raw completion
+                // before recovery can discard it. Final-response validation stays below.
+                validateObservedResponse?.Invoke(response);
                 if (_recoverReasoning && ReasoningLoop.Detect(response) is { } loop)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -164,6 +176,75 @@ public sealed class ObservedChatClient(IChatClient inner, ModelSettings settings
                 }
                 if (response.FinishReason != ChatFinishReason.Stop && response.FinishReason != ChatFinishReason.ToolCalls)
                     throw new InvalidDataException("Model response did not finish normally; no tool calls were dispatched.");
+                if (toolCallRepairPolicy is not null)
+                {
+                    ToolCallRepair? toolRepair;
+                    try
+                    {
+                        toolRepair = toolCallRepairPolicy.GetRepair(response);
+                        if (requireRepairedCalls && !response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Any())
+                            throw new InvalidDataException("TOOL_CALL_REPAIR_MISSING_CALLS");
+                    }
+                    catch (InvalidDataException error)
+                    {
+                        await events.WriteAsync(phase, "tool-call-validation-error", ChatEvidence.Build(w =>
+                        {
+                            w.WriteNumber("request", ModelRequests);
+                            w.WriteString("reason", error.Message);
+                            w.WriteBoolean("retry", false);
+                        }), cancellationToken);
+                        throw;
+                    }
+                    if (toolRepair is not null)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        bool retry = _toolCallRepairs < toolCallRepairPolicy.MaxRepairs &&
+                            attempt < limits.MaxModelAttempts && ModelRequests < limits.MaxModelTurnsPerEpisode;
+                        await events.WriteAsync(phase, "tool-call-repair", ChatEvidence.Build(w =>
+                        {
+                            w.WriteNumber("request", ModelRequests);
+                            w.WriteNumber("attempt", attempt);
+                            w.WriteString("reason", toolRepair.Code);
+                            w.WriteString("name", toolRepair.ToolName);
+                            w.WriteBoolean("requireToolCalls", toolRepair.RequireToolCalls);
+                            w.WriteNumber("repairsUsed", _toolCallRepairs);
+                            w.WriteNumber("maxRepairs", toolCallRepairPolicy.MaxRepairs);
+                            w.WriteBoolean("retry", retry);
+                        }), cancellationToken);
+                        if (!retry) throw new InvalidDataException(toolRepair.Code);
+                        _toolCallRepairs++;
+                        requireRepairedCalls |= toolRepair.RequireToolCalls;
+                        // No call in this response has reached the SDK. Keep earlier committed
+                        // tool results; add counted feedback without replaying the rejected response.
+                        history = [.. history, new(ChatRole.User, toolRepair.Instruction)];
+                        continue;
+                    }
+                }
+                // Only a normally stopped, tool-free completion is eligible. Never replay
+                // a completion that might dispatch tools or consult answer correctness.
+                if (response.FinishReason == ChatFinishReason.Stop &&
+                    response.Messages.All(m => m.Role == ChatRole.Assistant) &&
+                    !response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Any() &&
+                    getFinalResponseRepair?.Invoke(response) is { } repair)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    bool retry = !responseRetried && !_finalResponseRepairUsed &&
+                        attempt < limits.MaxModelAttempts && ModelRequests < limits.MaxModelTurnsPerEpisode;
+                    await events.WriteAsync(phase, "final-response-repair", ChatEvidence.Build(w =>
+                    {
+                        w.WriteNumber("request", ModelRequests);
+                        w.WriteNumber("attempt", attempt);
+                        w.WriteString("reason", repair.Code);
+                        w.WriteBoolean("retry", retry);
+                    }), cancellationToken);
+                    if (!retry) throw new InvalidDataException("Final response failed format validation.");
+                    responseRetried = true;
+                    _finalResponseRepairUsed = true;
+                    actual.Instructions = (actual.Instructions ?? "") + "\n\n" + repair.Instruction;
+                    // Keep prior history and tool results; the failed completion stays in
+                    // the raw event log, not in the next request's conversational history.
+                    continue;
+                }
                 if (response.Messages.Count == 0 || response.Messages.SelectMany(m => m.Contents).Any(c => c is FunctionCallContent f &&
                     (string.IsNullOrWhiteSpace(f.CallId) || string.IsNullOrWhiteSpace(f.Name))))
                     throw new InvalidDataException("Model response is malformed.");

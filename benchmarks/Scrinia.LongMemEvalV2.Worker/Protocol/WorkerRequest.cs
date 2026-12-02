@@ -156,7 +156,7 @@ public static class WorkerProtocol
                     && learning.ProcessorRevision == "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
                     && learning.InputTokenLimit is > 0 and <= 24576 && learning.FragmentTokenLimit is > 0 and <= 4096
                     && learning.ImageLimit is > 0 and <= 4 && configuration.MaxOutputTokens <= 16384
-                    && configuration.NetworkTimeoutSeconds == 180 && configuration.Thinking
+                    && configuration.NetworkTimeoutSeconds <= 900 && configuration.Thinking
                     && learning.ServedContextTokens >= learning.InputTokenLimit + configuration.MaxOutputTokens);
                 PathSafety.RequireNoLinks(learning.Executable);
                 foreach (var batch in learn.Batches!) {
@@ -183,7 +183,7 @@ public static class WorkerProtocol
                 Require(request.Operation == "retrieve" && !string.IsNullOrEmpty(retrieve.Question));
                 CheckPath(paths.Root, retrieve.SnapshotPath);
                 Require(IsHex(retrieve.ExpectedFingerprint,64) && retrieve.Retrieval is not null
-                    && configuration.NetworkTimeoutSeconds==180 && configuration.MaxOutputTokens<=16384 && configuration.Thinking);
+                    && configuration.NetworkTimeoutSeconds<=900 && configuration.MaxOutputTokens<=16384 && configuration.Thinking);
                 var retrieval=retrieve.Retrieval!;
                 Require(Path.IsPathFullyQualified(retrieval.Executable) && retrieval.PrefixArguments is not null
                     && retrieval.PrefixArguments.All(a=>a is not null) && IsHex(retrieval.CatalogHash,64) && IsHex(retrieval.InstructionsHash,64));

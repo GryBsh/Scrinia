@@ -22,6 +22,7 @@ public static class ModelClientFactory
     public static IChatClient Create(ModelSettings settings) => Create(settings, null);
     internal static IChatClient Create(ModelSettings settings, HttpClient? transport)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.NetworkTimeoutSeconds);
         var secret = Environment.GetEnvironmentVariable(settings.ApiKeyEnvironmentVariable);
         if (string.IsNullOrWhiteSpace(secret))
             throw InputDiagnostics.Mark(new InvalidOperationException("A model credential is missing."),
@@ -30,8 +31,8 @@ public static class ModelClientFactory
         {
             Endpoint = settings.Endpoint,
             RetryPolicy = new ClientRetryPolicy(0),
-            // The SDK otherwise cancels at 100 seconds, independently of the episode deadline.
-            NetworkTimeout = TimeSpan.FromSeconds(180)
+            // The SDK's per-request limit is independent of the episode deadline.
+            NetworkTimeout = TimeSpan.FromSeconds(settings.NetworkTimeoutSeconds)
         };
         if (transport is not null) options.Transport = new HttpClientPipelineTransport(transport);
         return new OpenAIClient(new ApiKeyCredential(secret), options).GetChatClient(settings.Model).AsIChatClient();

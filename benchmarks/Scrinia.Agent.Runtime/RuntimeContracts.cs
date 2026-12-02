@@ -4,7 +4,8 @@ using System.Text.Json;
 namespace Scrinia.Agent.Benchmarks;
 
 public sealed record ModelSettings(Uri Endpoint, string Model,
-    string ApiKeyEnvironmentVariable, float Temperature, int MaxOutputTokens, float? TopP = null, int? TopK = null);
+    string ApiKeyEnvironmentVariable, float Temperature, int MaxOutputTokens, float? TopP = null, int? TopK = null,
+    int NetworkTimeoutSeconds = 180);
 public sealed record RunLimits(int MaxModelTurnsPerEpisode, int EpisodeSeconds,
     int CaseSeconds, int MaxModelAttempts);
 public sealed record ScriniaSettings(string PayloadDirectory, string Executable,
@@ -31,4 +32,16 @@ public sealed class BenchmarkFailureException(BenchmarkFailureCode code, string 
 public sealed record RuntimeEpisodeRequest(string Phase, string Instructions,
     IReadOnlyList<ChatMessage> Messages, IReadOnlySet<string> AllowedToolNames,
     bool EnableResponseRecovery, bool? EnableThinking,
-    Action<string, AIFunctionArguments>? ValidateToolCall, Action<ChatResponse>? ValidateResponse = null);
+    Action<string, AIFunctionArguments>? ValidateToolCall, Action<ChatResponse>? ValidateResponse = null,
+    Action<ChatResponse>? ValidateObservedResponse = null, bool PreserveReasoningHistory = false,
+    Func<ChatResponse, FinalResponseRepair?>? GetFinalResponseRepair = null,
+    ToolCallRepairPolicy? ToolCallRepairPolicy = null,
+    Action<string, AIFunctionArguments, object?>? ObserveToolResult = null);
+
+public sealed record FinalResponseRepair(string Code, string Instruction);
+
+/// <summary>Validates an entire undispatched response and bounds repairs across one episode.</summary>
+public sealed record ToolCallRepairPolicy(int MaxRepairs, Func<ChatResponse, ToolCallRepair?> GetRepair);
+
+public sealed record ToolCallRepair(string Code, string Instruction, string? ToolName = null,
+    bool RequireToolCalls = true);

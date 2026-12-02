@@ -34,6 +34,7 @@ class FrozenPackageTests(unittest.TestCase):
             web["reader"]["model"] = MODEL
             web["judge"]["model"] = "gpt-5.2"
             web["memory"]["learning"]["served_context_tokens"] = 220000
+            web["limits"].update(prompt_build_max_workers=2, reader_max_concurrent_requests=2)
             request = helper.root / "capture.json"
             capture = helper.root / "actual-capture"
             request.write_text(json.dumps({"root": str(capture),

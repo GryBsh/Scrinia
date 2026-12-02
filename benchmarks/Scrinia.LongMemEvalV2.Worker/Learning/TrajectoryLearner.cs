@@ -56,13 +56,20 @@ public sealed class TrajectoryLearner(Func<ModelSettings,IChatClient>? createCli
                 var configuration = request.Configuration;
                 var model = new ModelSettings(new Uri(configuration.Endpoint),configuration.Model,
                     configuration.ApiKeyEnvironmentVariable,(float)configuration.Temperature,configuration.MaxOutputTokens,
-                    (float)configuration.TopP,configuration.TopK);
-                var episode = new RuntimeAgentEpisode(m => new LearningBudgetClient(
-                    (createClient ?? ModelClientFactory.Create)(m), batch,request.Learning), expectedModelId:configuration.Model);
+                    (float)configuration.TopP,configuration.TopK,configuration.NetworkTimeoutSeconds);
+                LearningBudgetClient? budgetClient = null;
+                var writeRecovery = new LearningWriteRecovery(
+                    LearningInstructions.RepairPolicy(request.Trajectory.SourceHash,batch.SourceIds));
+                var episode = new RuntimeAgentEpisode(m => budgetClient = new LearningBudgetClient(
+                    (createClient ?? ModelClientFactory.Create)(m), batch,request.Learning,configuration.MaxOutputTokens,events), expectedModelId:configuration.Model);
                 var result = await episode.RunAsync(new RuntimeEpisodeRequest("learn",LearningInstructions.Text,
                     [new ChatMessage(ChatRole.User,content)],LearningInstructions.AllowedTools,
                     EnableResponseRecovery:true,EnableThinking:configuration.Thinking,
-                    ValidateToolCall:LearningInstructions.Guard(request.Trajectory.SourceHash,batch.SourceIds)),
+                    ValidateToolCall:LearningInstructions.Guard(request.Trajectory.SourceHash,batch.SourceIds),
+                    ValidateObservedResponse:_ => (budgetClient ?? throw new InvalidOperationException("Learning budget client was not initialized.")).ThrowIfUsageInvalid(),
+                    PreserveReasoningHistory:true,
+                    ToolCallRepairPolicy:writeRecovery.Policy,
+                    ObserveToolResult:writeRecovery.RecordResult),
                     session,model,new RunLimits(configuration.MaxModelRequests,configuration.EpisodeSeconds,configuration.EpisodeSeconds,configuration.MaxAttempts),events,batchCt);
                 batchCt.ThrowIfCancellationRequested();
                 if (result.ToolErrors != 0) throw new InvalidDataException("LEARNING_TOOL_ERROR");
@@ -70,6 +77,7 @@ public sealed class TrajectoryLearner(Func<ModelSettings,IChatClient>? createCli
             ct.ThrowIfCancellationRequested();
         }
         ct.ThrowIfCancellationRequested();
+        SnapshotPreparation.PrepareReadLocks(request.Paths.Workspace, ct);
         var directory = Path.Combine(request.StagingPath,"catalogs"); Directory.CreateDirectory(directory);
         var path = Path.Combine(directory,request.Trajectory.SourceHash+".json");
         if (File.Exists(path)) throw new InvalidDataException("SOURCE_CATALOG_CONFLICT");
@@ -89,6 +97,10 @@ public sealed class TrajectoryLearner(Func<ModelSettings,IChatClient>? createCli
         {
             using var message = JsonDocument.Parse(batch.MessageText);
             var root = message.RootElement;
+            if (!root.TryGetProperty("citationSourceIds", out var citations) || citations.ValueKind != JsonValueKind.Array
+                || !citations.EnumerateArray().Select(id => id.ValueKind == JsonValueKind.String ? id.GetString() : null)
+                    .SequenceEqual(batch.SourceIds, StringComparer.Ordinal))
+                throw new InvalidDataException("LEARNING_BATCH_CITATIONS_MISMATCH");
             if (root.GetProperty("trajectoryId").GetString()!=request.Trajectory.Id
                 || root.GetProperty("trajectorySourceHash").GetString()!=request.Trajectory.SourceHash
                 || root.GetProperty("goal").GetString()!=request.Trajectory.Goal
@@ -121,21 +133,94 @@ public sealed class TrajectoryLearner(Func<ModelSettings,IChatClient>? createCli
         }
     }
 
-    // Exact pinned processor count covers the initial request. Later requests retain the
+    // The pinned processor budget covers the initial request. Later requests retain the
     // same prompt/images/tools and add a conservative UTF-8/JSON byte bound plus framing.
+    // InputTokenLimit bounds batch preparation, not the growing conversation. Continuations
+    // may use the served context while reserving the configured maximum completion size.
     // Unknown/new image content fails closed; no conversation is silently truncated.
-    private sealed class LearningBudgetClient(IChatClient inner,PreparedBatch batch,LearningConfiguration limits) : DelegatingChatClient(inner)
+    private sealed class LearningBudgetClient(IChatClient inner,PreparedBatch batch,LearningConfiguration limits,int maxOutputTokens,IRunEvents events) : DelegatingChatClient(inner)
     {
         private long? _initialBytes; private int _initialMessages;
-        public override Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,ChatOptions? options=null,CancellationToken cancellationToken=default)
+        private sealed record VerifiedInput(string[] Messages, string Options, long Bytes, long Tokens);
+        private readonly List<VerifiedInput> _verifiedInputs = [];
+        private long _currentBaseline;
+        private bool _usesVerifiedPrefix;
+        private string? _usageError;
+        public void ThrowIfUsageInvalid()
         {
+            if (_usageError is not null) throw new InvalidDataException(_usageError);
+        }
+        public override async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,ChatOptions? options=null,CancellationToken cancellationToken=default)
+        {
+            ThrowIfUsageInvalid();
             var list=messages.ToArray(); long bytes=0;
             foreach (var message in list) foreach (var content in message.Contents) bytes=checked(bytes+Size(content));
+            // Freeze the exact input before the SDK or caller can mutate its objects.
+            // A measured prefix is reusable only for an append-only continuation with
+            // identical instructions, tools and request options.
+            var prefix = JsonSerializer.SerializeToElement(list, AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ChatMessage[])))
+                .EnumerateArray().Select(Hash).ToArray();
+            var requestOptions = Hash(JsonSerializer.SerializeToElement(options, AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ChatOptions))));
+            // A repair reminder is local to the observer's retry and can disappear
+            // after a successful repair. Use an earlier matching measured prefix,
+            // never the count from a different history. Only hashes are retained.
+            var previous = _verifiedInputs.LastOrDefault(input => input.Options == requestOptions
+                && prefix.Length >= input.Messages.Length
+                && input.Messages.SequenceEqual(prefix.Take(input.Messages.Length)));
+            if (_verifiedInputs.Count > 0 && previous is null)
+                throw new InvalidDataException("LEARNING_HISTORY_CHANGED");
             _initialBytes ??= bytes;
             if (_initialMessages==0) _initialMessages=list.Length;
-            long bound=checked(batch.InputTokens+Math.Max(0,bytes-_initialBytes.Value)+1024L*Math.Max(0,list.Length-_initialMessages));
-            if (bound>limits.InputTokenLimit) throw new InvalidDataException("LEARNING_CONTEXT_BUDGET_EXHAUSTED");
-            return base.GetResponseAsync(list,options,cancellationToken);
+            long baseline = previous?.Tokens ?? batch.InputTokens;
+            long baselineBytes = previous?.Bytes ?? _initialBytes.Value;
+            int baselineMessages = previous?.Messages.Length ?? _initialMessages;
+            _currentBaseline = baseline;
+            _usesVerifiedPrefix = previous is not null;
+            // Retain the same worst-case byte/framing bound for every new item.
+            // Previously verified history uses its measured provider input count,
+            // so old estimation slack does not compound across tool rounds.
+            long bound=checked(baseline+Math.Max(0,bytes-baselineBytes)+1024L*Math.Max(0,list.Length-baselineMessages));
+            if (bound>checked((long)limits.ServedContextTokens-maxOutputTokens))
+            {
+                await WriteBudgetAsync(bound,null,"context_exhausted");
+                throw new InvalidDataException("LEARNING_CONTEXT_BUDGET_EXHAUSTED");
+            }
+            var response = await base.GetResponseAsync(list,options,cancellationToken);
+            // Record accounting now, then let the observer preserve the raw response.
+            // Its pre-recovery hook rejects a mismatch before retry or tool dispatch.
+            _usageError = response.Usage?.InputTokenCount is not >= 0 || response.Usage.OutputTokenCount is < 0
+                ? "LEARNING_TOKEN_ACCOUNTING_INVALID"
+                : response.Usage.InputTokenCount > bound ? "LEARNING_TOKEN_ACCOUNTING_UNDERESTIMATED" : null;
+            await WriteBudgetAsync(bound,response.Usage,_usageError ?? "accepted");
+            if (_usageError is null)
+            {
+                _verifiedInputs.Add(new(prefix, requestOptions, bytes, response.Usage!.InputTokenCount!.Value));
+            }
+            return response;
+        }
+        private static string Hash(JsonElement value) => SourceCatalog.Hash(Encoding.UTF8.GetBytes(value.GetRawText()));
+        private async ValueTask WriteBudgetAsync(long bound,UsageDetails? usage,string status)
+        {
+            using var buffer = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("inputTokenBound",bound);
+                writer.WriteString("boundSource", _usesVerifiedPrefix ? "verified-prefix-usage" : "initial-processor-bound");
+                writer.WriteNumber("baselineInputTokens", _currentBaseline);
+                writer.WriteNumber("newHistoryTokenBound", bound - _currentBaseline);
+                if (usage?.InputTokenCount is { } input) writer.WriteNumber("reportedInputTokens",input);
+                else writer.WriteNull("reportedInputTokens");
+                if (usage?.OutputTokenCount is { } output) writer.WriteNumber("reportedOutputTokens",output);
+                else writer.WriteNull("reportedOutputTokens");
+                writer.WriteNumber("initialInputTokenLimit",limits.InputTokenLimit);
+                writer.WriteNumber("servedContextTokens",limits.ServedContextTokens);
+                writer.WriteNumber("outputTokenReserve",maxOutputTokens);
+                writer.WriteString("status",status);
+                writer.WriteEndObject();
+            }
+            using var document = JsonDocument.Parse(buffer.ToArray());
+            await events.WriteAsync("learn","learning-token-budget",document.RootElement,CancellationToken.None);
         }
         private long Size(object? value) => value switch
         {

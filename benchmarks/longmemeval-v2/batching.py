@@ -1,4 +1,4 @@
-"""Deterministic bounded batches using the pinned Qwen tokenizer and image processor."""
+"""Bounded batches using pinned Qwen assets and explicit served-image accounting."""
 import copy
 import hashlib
 import json
@@ -6,6 +6,14 @@ from filesystem import Path, io_path, canonical_path, canonical_paths
 from trajectory_input import canonical, digest, PROCESSOR_REVISION
 
 ALLOWED_TOOLS = {"remember", "recall", "search", "list"}
+# Qwen's merged visual token covers 32x32 pixels. Match the served minimum,
+# retain the pinned processor maximum, and reserve prompt-template overhead.
+# This is an admission estimate, not a claim to reproduce llama.cpp tokenization.
+# The worker checks actual provider input usage before dispatching any tools.
+TOKEN_ACCOUNTING_POLICY = {"version": 2, "imageMinPixels": 1048576,
+    "imageMaxPixels": 16777216, "templateReserveTokens": 1024,
+    "reportedInputUsage": "required-and-bounded-before-tool-dispatch",
+    "continuation": "verified-unchanged-prefix-usage-plus-conservative-new-history"}
 INSTRUCTIONS = canonical_path(io_path(Path(__file__)).resolve()).parents[1] / "Scrinia.LongMemEvalV2.Worker/Learning/learning-instructions.txt"
 
 def instruction_text():
@@ -55,8 +63,10 @@ class ProcessorCounter:
             for image in images:
                 if digest(io_path(Path(image["path"])).read_bytes()) != image["sha256"]: raise ValueError("Image changed.")
                 with Image.open(io_path(image["path"])) as source: opened.append(source.convert("RGB"))
-            result=self.processor(text=[serialized],images=opened or None,return_tensors="pt")
-            return int(result["input_ids"].shape[-1])
+            result=self.processor(text=[serialized],images=opened or None,return_tensors="pt",
+                size={"shortest_edge":TOKEN_ACCOUNTING_POLICY["imageMinPixels"],
+                      "longest_edge":TOKEN_ACCOUNTING_POLICY["imageMaxPixels"]})
+            return int(result["input_ids"].shape[-1])+TOKEN_ACCOUNTING_POLICY["templateReserveTokens"]
         finally:
             for image in opened:image.close()
 
@@ -99,7 +109,8 @@ class BatchPlanner:
                 image=state["screenshot"]
                 if image["sha256"] not in seen:images.append(image);seen.add(image["sha256"])
             message=canonical({"trajectoryId":trajectory["id"],"trajectorySourceHash":trajectory["sourceHash"],
-                "goal":trajectory["goal"],"outcome":trajectory["outcome"],"startUrl":trajectory["startUrl"],"fragments":records})
+                "goal":trajectory["goal"],"outcome":trajectory["outcome"],"startUrl":trajectory["startUrl"],
+                "citationSourceIds":[f["sourceId"] for f in items],"fragments":records})
             tokens=self.counter.count(message,images,self.tools)
             return {"sourceIds":[f["sourceId"] for f in items],"messageText":message,"images":copy.deepcopy(images),"inputTokens":tokens}
         for fragment in fragments:

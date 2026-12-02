@@ -48,8 +48,10 @@ def live_preflight(folder, attestation):
     offline = offline_preflight(folder)
     if not all(offline["credentials_present"].values()):
         raise ValueError("Required credential environment variables are missing.")
-    from live_probe import probe_pair
-    result = probe_pair(folder, attestation)
+    from live_probe import _probe_pair
+    result = _probe_pair(folder, attestation)
+    # Re-read all frozen bytes after live work, before publishing readiness.
+    verify_frozen(folder)
     atomic_json(readiness, result)
     return result
 

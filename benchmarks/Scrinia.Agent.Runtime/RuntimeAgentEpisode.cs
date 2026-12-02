@@ -15,8 +15,8 @@ public sealed class RuntimeAgentEpisode(Func<ModelSettings, IChatClient> createC
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, session.FailureToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(limits.EpisodeSeconds));
         string phase = input.Phase;
-        var observed = new ObservedChatClient(createClient(settings), settings, limits, events, phase, expectedModelId, enableResponseRecovery: input.EnableResponseRecovery, enableThinking: input.EnableThinking, validateResponse: input.ValidateResponse);
-        var observation = new ToolObservation(events, phase, deadline, input.ValidateToolCall);
+        var observed = new ObservedChatClient(createClient(settings), settings, limits, events, phase, expectedModelId, enableResponseRecovery: input.EnableResponseRecovery, enableThinking: input.EnableThinking, validateResponse: input.ValidateResponse, validateObservedResponse: input.ValidateObservedResponse, preserveReasoningHistory: input.PreserveReasoningHistory, getFinalResponseRepair: input.GetFinalResponseRepair, toolCallRepairPolicy: input.ToolCallRepairPolicy);
+        var observation = new ToolObservation(events, phase, deadline, input.ValidateToolCall, input.ObserveToolResult);
         // This is the SDK's function loop. Configure its ceiling explicitly so its default
         // 40 iterations cannot silently undercut the benchmark's declared request budget.
         using var functions = new FunctionInvokingChatClient(observed)
@@ -52,7 +52,8 @@ public sealed class RuntimeAgentEpisode(Func<ModelSettings, IChatClient> createC
     }
 
     private sealed class ToolObservation(IRunEvents events, string phase, CancellationTokenSource abort,
-        Action<string, AIFunctionArguments>? validateToolCall)
+        Action<string, AIFunctionArguments>? validateToolCall,
+        Action<string, AIFunctionArguments, object?>? observeToolResult)
     {
         public int Calls { get; private set; }
         public int Errors { get; private set; }
@@ -80,7 +81,11 @@ public sealed class RuntimeAgentEpisode(Func<ModelSettings, IChatClient> createC
                     w.WriteString("name", tool.Name); w.WriteBoolean("error", error);
                     w.WritePropertyName("result"); ChatEvidence.WriteValue(w, result);
                 }), ct);
-                return result;
+                if (!error) observeToolResult?.Invoke(tool.Name, arguments, result);
+                // MCP text is already the tool's model-facing content. Returning a
+                // TextContent object makes the OpenAI adapter JSON-serialize its
+                // .NET wrapper ($type/text) instead of sending that text verbatim.
+                return result is TextContent text ? text.Text : result;
             }
             catch (Exception error)
             {

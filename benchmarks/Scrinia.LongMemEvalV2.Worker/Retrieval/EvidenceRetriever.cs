@@ -28,12 +28,15 @@ public sealed class EvidenceRetriever(Func<ModelSettings,IChatClient>? createCli
         await using(var session=await ScriniaMcpSession.OpenAsync(settings,paths,events,ct)) {
             if(session.CatalogHash!=request.Retrieval.CatalogHash)throw new InvalidDataException("RETRIEVAL_CATALOG_MISMATCH");
             var config=request.Configuration;
-            var model=new ModelSettings(new Uri(config.Endpoint),config.Model,config.ApiKeyEnvironmentVariable,(float)config.Temperature,config.MaxOutputTokens,(float)config.TopP,config.TopK);
+            var model=new ModelSettings(new Uri(config.Endpoint),config.Model,config.ApiKeyEnvironmentVariable,(float)config.Temperature,config.MaxOutputTokens,(float)config.TopP,config.TopK,config.NetworkTimeoutSeconds);
             var result=await new RuntimeAgentEpisode(createClient??ModelClientFactory.Create,expectedModelId:request.Configuration.Model).RunAsync(
                 new("retrieve",RetrievalInstructions.Text,[new ChatMessage(ChatRole.User,content)],RetrievalInstructions.AllowedTools,
-                    EnableResponseRecovery:true,EnableThinking:config.Thinking,ValidateToolCall:RetrievalInstructions.Guard,ValidateResponse:RetrievalInstructions.GuardResponse),
+                    EnableResponseRecovery:true,EnableThinking:config.Thinking,ValidateToolCall:RetrievalInstructions.Guard,ValidateResponse:RetrievalInstructions.GuardResponse,
+                    PreserveReasoningHistory:true,GetFinalResponseRepair:RetrievalInstructions.GetFinalResponseRepair),
                 session,model,new(config.MaxModelRequests,config.EpisodeSeconds,config.EpisodeSeconds,config.MaxAttempts),events,ct);
-            if(result.ToolErrors!=0)throw new InvalidDataException("RETRIEVAL_TOOL_ERROR");
+            // Completed read-tool errors remain in the episode history and event log.
+            // They do not invalidate independently verified final evidence. Runtime
+            // MCP transport failures, guard violations and request limits still abort.
             selection=EvidenceSelection.Parse(result.FinalText);selection.Validate(catalogs);
             items=await new EvidenceMaterializer(request.SnapshotPath).MaterializeAsync(selection,catalogs,session,ct);
         }
