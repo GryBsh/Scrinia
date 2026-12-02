@@ -50,7 +50,8 @@
     Workspace to measure against. Defaults to this repository.
 
 .PARAMETER CopyWorkspaceTo
-    Copy -WorkspaceRoot's .scrinia/ to this directory first and measure against the copy. Useful
+    Copy -WorkspaceRoot's .scrinia/ to a new directory and measure against the copy. The
+    destination must not already exist; existing files and directories are never replaced. Useful
     for measuring against a corpus without writing into the real one — not, as this parameter was
     originally added to do, for escaping a filesystem penalty that turned out not to exist.
 
@@ -110,10 +111,13 @@ $WorkspaceRoot = (Resolve-Path $WorkspaceRoot).Path
 
 if ($CopyWorkspaceTo) {
     $src = Join-Path $WorkspaceRoot '.scrinia'
-    if (-not (Test-Path $src)) { throw "No .scrinia/ under $WorkspaceRoot to copy." }
-    if (Test-Path $CopyWorkspaceTo) { Remove-Item $CopyWorkspaceTo -Recurse -Force }
+    if (-not (Test-Path -LiteralPath $src -PathType Container)) { throw "No .scrinia/ under $WorkspaceRoot to copy." }
+    if (Test-Path -LiteralPath $CopyWorkspaceTo) {
+        throw "CopyWorkspaceTo destination must not already exist: $CopyWorkspaceTo"
+    }
+    # Without -Force, a destination created after the check is also refused.
     New-Item -ItemType Directory $CopyWorkspaceTo | Out-Null
-    Copy-Item $src (Join-Path $CopyWorkspaceTo '.scrinia') -Recurse -Force
+    Copy-Item -LiteralPath $src -Destination (Join-Path $CopyWorkspaceTo '.scrinia') -Recurse
     $WorkspaceRoot = (Resolve-Path $CopyWorkspaceTo).Path
     Write-Host "workspace copied to $WorkspaceRoot" -ForegroundColor DarkGray
 }
