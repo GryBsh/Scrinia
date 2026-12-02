@@ -3,6 +3,7 @@ using Scrinia.Core;
 using Scrinia.Core.Encoding;
 using Scrinia.Core.Models;
 using Scrinia.Core.Search;
+using Scrinia.Mcp;
 
 namespace Scrinia.Tests;
 
@@ -460,20 +461,35 @@ public sealed class FileMemoryStoreTests : IDisposable
     }
 
     [Fact]
-    public void DiscoverTopics_MigratesAgentDir_ReturnsAgentScope()
+    public async Task DiscoverTopics_PreservesHistoricalPersonaForExplicitAccess()
     {
-        // topics/agent/ is FileMemoryStore's own NMP2 agent layout (distinct from the top-level
-        // .scrinia/agent/*.md files MemoryTools.Core.cs reads) — MapTopicFileToV2 keeps "agent/"
-        // as-is, so it migrates straight to memories/agent/.
-        string agentDir = Path.Combine(_tempDir, ".scrinia", "topics", "agent");
-        Directory.CreateDirectory(agentDir);
-        File.WriteAllText(Path.Combine(agentDir, "note.nmp2"), "NMP/2 v1 1\ndata");
+        const string body = "old note";
+        const string metadata =
+            """{"Name":"note","Uri":"file:///note.nmp2","OriginalBytes":8,"ChunkCount":1,"CreatedAt":"2026-08-01T00:00:00+00:00","ContentPreview":"old note"}""";
+        string agentDir = Directory.CreateDirectory(Path.Combine(_tempDir, ".scrinia", "topics", "agent")).FullName;
+        File.WriteAllText(Path.Combine(agentDir, "note.nmp2"), Nmp2ChunkedEncoder.Encode(body));
+        File.WriteAllText(Path.Combine(agentDir, "note.meta.json"), metadata);
+        File.WriteAllText(Path.Combine(agentDir, "index.json"), $$"""{"v":3,"entries":[{{metadata}}]}""");
+        Assert.Equal("note", Assert.Single(FileMemoryStore.LoadEntriesFromLegacyIndex(agentDir)).Name);
+        var original = LegacyPersonaFixture.Snapshot(_tempDir);
 
-        var topics = _store.DiscoverTopics();
+        Assert.DoesNotContain("local:agent", _store.DiscoverTopics());
+        AssertHistoricalLayout();
 
-        topics.Should().Contain("local:agent",
-            because: "agent is a single scope without child directories");
-        File.Exists(Path.Combine(_tempDir, ".scrinia", "memories", "agent", "note.nmp2")).Should().BeTrue();
+        await using var runtime = await Services.WorkspaceRuntimeFactory.OpenAsync(_tempDir,
+            new(EnableEmbeddings: false), new(Store: new(_store)));
+        var tools = new ScriniaMcpTools(runtime.Services);
+        Assert.Contains("topics/agent/note.nmp2", await tools.MemoryRecall("/agent/"));
+        var recall = ResponseParser.Parse(await tools.MemoryRecall("/agent/note"));
+        Assert.Equal(body, recall.Content);
+        Assert.Contains(LegacyPersonaInventory.Retired, recall.Info!);
+        AssertHistoricalLayout();
+
+        void AssertHistoricalLayout()
+        {
+            Assert.False(Directory.Exists(Path.Combine(_tempDir, ".scrinia", "memories", "agent")));
+            LegacyPersonaFixture.Snapshot(_tempDir).Should().BeEquivalentTo(original);
+        }
     }
 
     [Fact]

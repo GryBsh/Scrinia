@@ -32,10 +32,16 @@ public class BundleExitCodeTests
     [InlineData("agent", "append")]
     [InlineData("skill", "compact")]
     [InlineData("agent", "compact")]
-    public async Task ReservedCliErrorResponsesPreserveTheirStableCode(string kind, string operation)
+    [InlineData("agent", "compact", false)]
+    [InlineData("skill", "compact", false)]
+    public async Task ReservedCliErrorResponsesPreserveTheirStableCode(string kind, string operation, bool journalPresent = true)
     {
         using var scope = new TestHelpers.StoreScope();
-        File.WriteAllText(Path.Combine(scope.WorkspaceDir, ".scrinia", ".bundle-restore-journal.json"), "invalid");
+        string journal = Path.Combine(scope.WorkspaceDir, ".scrinia", ".bundle-restore-journal.json");
+        if (journalPresent) File.WriteAllBytes(journal, "invalid"u8.ToArray());
+        if (kind == "agent" && operation == "compact")
+            LegacyPersonaFixture.SeedMarkdown(scope.WorkspaceDir, "profile", "historical persona");
+        var before = LegacyPersonaFixture.Snapshot(scope.WorkspaceDir);
         string input = Path.Combine(scope.WorkspaceDir, "input.txt");
         File.WriteAllText(input, "content");
         string address = "/" + kind + "/profile";
@@ -51,9 +57,13 @@ public class BundleExitCodeTests
         using (output)
         {
             exit.Should().Be(1);
-            // Compact is forbidden for file entities before any persistent read is attempted.
-            string expected = operation == "compact" ? ErrorCodes.ReservedPathOperationForbidden : ErrorCodes.BundleRecoveryRequired;
+            // Persona retirement checks retained recovery evidence during admission. Skill compact is refused at dispatch.
+            string expected = !journalPresent || (kind == "skill" && operation == "compact")
+                ? ErrorCodes.ReservedPathOperationForbidden : ErrorCodes.BundleRecoveryRequired;
             output.RootElement.GetProperty("code").GetString().Should().Be(expected);
+            foreach (var (relative, bytes) in before)
+                Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(scope.WorkspaceDir, ".scrinia", relative)));
+            Assert.Equal(journalPresent, File.Exists(journal));
         }
     }
 
