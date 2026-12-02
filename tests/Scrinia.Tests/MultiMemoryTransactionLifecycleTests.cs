@@ -23,6 +23,64 @@ public sealed class MultiMemoryTransactionLifecycleTests
         File.Exists(Path.Combine(store.GetStoreDirForScope("local:notes"), MultiMemoryTransactionRecordCodec.FileName)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("benignname", false)]
+    [InlineData("benign..name", false)]
+    [InlineData("benignname", true)]
+    [InlineData("benign..name", true)]
+    public async Task FreshMixedProjectionUsesAdmittedSubject(string spelling, bool reject)
+    {
+        using var store = CreateStore();
+        var ordinary = new TestAdapter("benignname", "op", []);
+        TestAdapter? extension = null;
+        var result = await CreateCoordinator(store).ExecuteAsync(MixedRequest(spelling), (p, _) =>
+        {
+            if (p.ParticipantIdentity is null) return Task.FromResult<IMultiMemoryParticipantAdapter>(ordinary);
+            if (reject) throw new InvalidOperationException("extension unavailable");
+            extension = new TestAdapter(p.Address.Value, p.OperationId, []) { Request = p };
+            return Task.FromResult<IMultiMemoryParticipantAdapter>(extension);
+        });
+        Assert.Equal(MultiMemoryOutcome.Committed, result.Outcome);
+        var member = Assert.Single(result.Participants);
+        Assert.Equal("benignname", member.Subject);
+        Assert.True(member.Committed);
+        Assert.Equal(TransactionalParticipantLifecycleState.Committed, ordinary.Lifecycle);
+        if (reject) Assert.Equal("extension", Assert.Single(result.NonAdmittedParticipants).ParticipantIdentity);
+        else
+        {
+            Assert.True(Assert.Single(result.TransactionalParticipants).Committed);
+            Assert.Equal(TransactionalParticipantLifecycleState.Committed, extension!.Lifecycle);
+        }
+        Assert.False(File.Exists(MultiMemoryTransactionRecordCodec.GetPath(store.GetStoreDirForScope("local:notes"))));
+    }
+
+    [Fact]
+    public async Task PreDecisionMixedRollbackProjectsObservedLifecycle()
+    {
+        using var store = CreateStore();
+        TestAdapter? extension = null;
+        var previous = MultiMemoryTransactionCoordinator.FailureInjector.Value;
+        MultiMemoryTransactionCoordinator.FailureInjector.Value = (point, _) =>
+            point == MultiMemoryTransactionTransition.PreparedPublished ? new IOException("pre-decision fault") : null;
+        try
+        {
+            var result = await CreateCoordinator(store).ExecuteAsync(MixedRequest("benignname"), (p, _) =>
+                Task.FromResult<IMultiMemoryParticipantAdapter>(p.ParticipantIdentity is null ? new TestAdapter("benignname", "op", [])
+                    : extension = new TestAdapter(p.Address.Value, p.OperationId, []) { Request = p }));
+            Assert.Equal(MultiMemoryOutcome.RolledBack, result.Outcome);
+            var member = Assert.Single(result.TransactionalParticipants);
+            Assert.True(member.RolledBack);
+            Assert.Equal(TransactionalParticipantLifecycleState.RolledBack, extension!.Lifecycle);
+            Assert.Equal(extension.Lifecycle, member.LifecycleState);
+            Assert.False(File.Exists(MultiMemoryTransactionRecordCodec.GetPath(store.GetStoreDirForScope("local:notes"))));
+        }
+        finally { MultiMemoryTransactionCoordinator.FailureInjector.Value = previous; }
+    }
+
+    private static MultiMemoryTransactionRequest MixedRequest(string name) => new("local:notes",
+        [Participant("/notes/" + name, "op")], [new(MemoryAddress.Parse("/notes/extension"),
+            "extension", 1, "key", "op-extension", "memory", new Dictionary<string, string>(), new Dictionary<string, string>())]);
+
     [Fact]
     public async Task ExecuteAsync_PreDecisionFailureRollsBackAndDoesNotLeaveDecision()
     {
@@ -177,12 +235,28 @@ public sealed class MultiMemoryTransactionLifecycleTests
         internal bool FailCommit { get; init; }
         internal bool FailVerify { get; init; }
         internal MultiMemoryCommitStatus Status { get; init; }
+        internal MultiMemoryParticipantRequest? Request { get; init; }
+        internal TransactionalParticipantLifecycleState Lifecycle { get; private set; } = TransactionalParticipantLifecycleState.Prepared;
+        public bool? ObservableStateChanged { get; private set; }
+        public TransactionalParticipantRecoveryState? RecoveryState => Request is { } p
+            ? new(p.TransactionId!, OperationId, Scope, Subject, p.ParticipantIdentity!, 1, p.OrderingKey!, Kind,
+                ["alpha"], p.Payload!, p.Metadata!, Lifecycle, "handle/1", "v1", 1, 0, false, false, null,
+                EvidencePath, "journal", "v1", TransactionalQuarantineState.None, null) : null;
         public Task PrepareAsync(CancellationToken _) => Invoke("prepare", FailPrepare);
         public Task<MultiMemoryCommitStatus> GetCommitStatusAsync(CancellationToken _) =>
             Task.FromResult(Status);
-        public Task CommitAsync(CancellationToken _) => Invoke("commit", FailCommit);
+        public async Task CommitAsync(CancellationToken _)
+        {
+            await Invoke("commit", FailCommit);
+            Lifecycle = TransactionalParticipantLifecycleState.Committed;
+        }
         public Task VerifyCommittedAsync(CancellationToken _) => Invoke("verify", FailVerify);
-        public Task RollbackAsync(CancellationToken _) => Invoke("rollback", false);
+        public async Task RollbackAsync(CancellationToken _)
+        {
+            await Invoke("rollback", false);
+            ObservableStateChanged = Lifecycle != TransactionalParticipantLifecycleState.RolledBack;
+            Lifecycle = TransactionalParticipantLifecycleState.RolledBack;
+        }
         public Task CleanupAsync(CancellationToken _) => Invoke("cleanup", false);
 
         private Task Invoke(string phase, bool fail)

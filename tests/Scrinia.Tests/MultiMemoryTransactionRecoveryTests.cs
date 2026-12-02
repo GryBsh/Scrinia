@@ -98,6 +98,42 @@ public sealed class MultiMemoryTransactionRecoveryTests
     }
 
     [Theory]
+    [InlineData("evidence/prepared")]
+    [InlineData("evidence/rollback-detail")]
+    public async Task AmbiguousCallbackRetainsCurrentEvidence(string reference)
+    {
+        using var store = CreateStore();
+        string dir = Directory.CreateDirectory(store.GetStoreDirForScope("local:notes")).FullName;
+        string journal = MultiMemoryTransactionRecordCodec.GetPath(dir);
+        File.Copy(ParticipantJournalFixturePath(), journal);
+        var plugin = new StoredParticipant { RollbackEvidence = reference };
+        var coordinator = new MultiMemoryTransactionCoordinator(store,
+            (_, m, _) => Task.FromResult<IMultiMemoryParticipantAdapter>(new RecoveryTestAdapter(m.Subject, m.OperationId)),
+            new TransactionalParticipantAdapterFactory([plugin]));
+        var result = await coordinator.RecoverAsync("local:notes");
+        Assert.Equal(MultiMemoryOutcome.RecoveryRequired, result.Outcome);
+        var outcome = Assert.Single(result.TransactionalParticipants);
+        Assert.Equal(reference, outcome.EvidencePath);
+        Assert.Equal(TransactionalParticipantLifecycleState.Ambiguous, outcome.LifecycleState);
+        var reopened = MultiMemoryTransactionRecordCodec.Read(dir, "local:notes");
+        var state = Assert.Single(reopened.TransactionalParticipants!);
+        Assert.Equal("prepared-plugin", state.ParticipantIdentity);
+        Assert.Equal("op-prepared", state.OperationId);
+        Assert.Equal("/notes/prepared", state.Address);
+        Assert.Equal(reference, state.EvidenceReference);
+        Assert.Equal("journal", state.EvidenceKind);
+        Assert.Equal("v1", state.EvidenceVersion);
+        Assert.True(state.Ambiguous);
+        Assert.Equal(TransactionalQuarantineState.Quarantined, state.QuarantineState);
+        Assert.False(MultiMemoryTransactionRecordCodec.HasCompleteProof(reopened));
+        Assert.Contains(reference, File.ReadAllText(journal));
+        byte[] before = File.ReadAllBytes(journal);
+        Assert.Equal(MultiMemoryOutcome.RecoveryRequired, (await coordinator.RecoverAsync("local:notes")).Outcome);
+        Assert.Equal(before, File.ReadAllBytes(journal));
+        Assert.Equal(["/notes/prepared"], plugin.Addresses);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task MissingAndMalformedParticipantEvidenceProtectJournal(bool malformed)
@@ -193,6 +229,96 @@ public sealed class MultiMemoryTransactionRecoveryTests
         }
     }
 
+    [Fact]
+    public async Task LegacySubsetRequiresReverificationBeforeFullPublication()
+    {
+        using var store = CreateStore();
+        const string scope = "local:notes";
+        string dir = Directory.CreateDirectory(store.GetStoreDirForScope(scope)).FullName;
+        string journal = MultiMemoryTransactionRecordCodec.GetPath(dir);
+        byte[] bytes = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(ParticipantJournalFixturePath())!, "transaction-partial-v1.json"));
+        Assert.Equal("CE413B4748CD7D2A13B2418AB360E9A4B44029713600F03941162D3D5DFD752B", Convert.ToHexString(SHA256.HashData(bytes)));
+        File.WriteAllBytes(journal, bytes);
+        var record = MultiMemoryTransactionRecordCodec.Read(dir, scope);
+        Assert.Single(record.CompletedParticipants!);
+        Assert.False(new TransactionMaintenanceAdapter().Project(record, scope).IsTerminalAndVerified);
+        Assert.Throws<MultiMemoryTransactionRecordException>(() => MultiMemoryTransactionRecordCodec.Serialize(record));
+        Assert.Throws<RestoreRecoveryException>(() => store.LoadIndex(scope));
+        Assert.Equal(bytes, File.ReadAllBytes(journal));
+
+        var adapters = new List<RecoveryTestAdapter>();
+        var coordinator = new MultiMemoryTransactionCoordinator(store, (_, m, _) =>
+        {
+            var adapter = new RecoveryTestAdapter(m.Subject, m.OperationId);
+            adapters.Add(adapter);
+            return Task.FromResult<IMultiMemoryParticipantAdapter>(adapter);
+        });
+        var previous = MultiMemoryTransactionCoordinator.FailureInjector.Value;
+        MultiMemoryTransactionCoordinator.FailureInjector.Value = (point, _) =>
+            point == MultiMemoryTransactionTransition.RecordDeleted ? new IOException("hold full proof") : null;
+        try
+        {
+            Assert.Equal(MultiMemoryOutcome.CommittedCleanupPending, (await coordinator.RecoverAsync(scope)).Outcome);
+            Assert.Equal(["a", "b"], adapters.Select(a => a.Subject));
+            Assert.All(adapters, a => Assert.Equal(1, a.Verifications));
+            var full = MultiMemoryTransactionRecordCodec.Read(dir, scope);
+            Assert.True(new TransactionMaintenanceAdapter().Project(full, scope).IsTerminalAndVerified);
+            Assert.Equal(["a", "b"], full.CompletedParticipants!.Select(p => p.Subject));
+        }
+        finally { MultiMemoryTransactionCoordinator.FailureInjector.Value = previous; }
+        Assert.Equal(MultiMemoryOutcome.Committed, (await coordinator.RecoverAsync(scope)).Outcome);
+        Assert.False(File.Exists(journal));
+    }
+
+    [Theory]
+    [InlineData("unknown operation")]
+    [InlineData("unknown subject")]
+    [InlineData("wrong kind")]
+    [InlineData("unsafe path")]
+    [InlineData("duplicate")]
+    public void LegacySubsetRejectsUnassociatedTuples(string scenario)
+    {
+        using var store = CreateStore();
+        string dir = store.GetStoreDirForScope("local:notes");
+        string path = MultiMemoryTransactionRecordCodec.GetPath(dir);
+        string source = Path.Combine(Path.GetDirectoryName(ParticipantJournalFixturePath())!, "transaction-partial-v1.json");
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(source))!;
+        var completions = json["completedParticipants"]!.AsArray();
+        var tuple = completions[0]!;
+        switch (scenario)
+        {
+            case "unknown operation": tuple["operationId"] = "other"; break;
+            case "unknown subject": tuple["subject"] = "b"; break;
+            case "wrong kind": tuple["kind"] = "other"; break;
+            case "unsafe path": tuple["evidencePath"] = "../other"; break;
+            case "duplicate": completions.Add(tuple.DeepClone()); break;
+        }
+        Assert.Throws<MultiMemoryTransactionRecordException>(() => MultiMemoryTransactionRecordCodec.ParseVerifiedRecord(
+            System.Text.Encoding.UTF8.GetBytes(json.ToJsonString()), "local:notes", path, dir));
+    }
+
+    [Fact]
+    public void LegacySubsetUpgradeRefusesStaleExpectedRecord()
+    {
+        using var store = CreateStore();
+        const string scope = "local:notes";
+        string dir = Directory.CreateDirectory(store.GetStoreDirForScope(scope)).FullName;
+        string path = MultiMemoryTransactionRecordCodec.GetPath(dir);
+        string fixture = Path.Combine(Path.GetDirectoryName(ParticipantJournalFixturePath())!, "transaction-partial-v1.json");
+        File.Copy(fixture, path);
+        var expected = MultiMemoryTransactionRecordCodec.Read(dir, scope);
+        var full = MultiMemoryTransactionRecordCodec.WithCompletionProof(expected,
+            [.. expected.CompletedParticipants!, new("b", "op-b", "memory", "notes/evidence")], expected.UpdatedAt);
+        var newer = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(path))!;
+        newer["updatedAt"] = "2026-09-13T00:00:00+00:00";
+        File.WriteAllText(path, newer.ToJsonString());
+        byte[] retained = File.ReadAllBytes(path);
+        var failure = Assert.Throws<MultiMemoryTransactionRecordException>(() =>
+            MultiMemoryTransactionRecordCodec.WriteExpected(dir, expected, full));
+        Assert.Equal(MultiMemoryFailure.Inconsistent, failure.Failure);
+        Assert.Equal(retained, File.ReadAllBytes(path));
+    }
+
     private sealed class ObservingFactory(StoredParticipant plugin) : IMultiMemoryParticipantAdapterFactory
     {
         private readonly TransactionalParticipantAdapterFactory _stock = new([plugin]);
@@ -232,11 +358,16 @@ public sealed class MultiMemoryTransactionRecoveryTests
             new Scrinia.Plugin.Abstractions.TransactionalRetryPolicy(), "prepared-key");
         internal bool Committed { get; init; }
         internal bool FailRollback { get; init; }
+        internal string? RollbackEvidence { get; init; }
         internal bool RolledBack { get; private set; }
         internal List<string> Addresses { get; } = [];
         public Task<TransactionalParticipantResult> RollbackAsync(TransactionalRollbackContext context, CancellationToken cancellationToken = default)
         {
             Addresses.Add(context.Address.Value);
+            if (RollbackEvidence is { } reference)
+                return Task.FromResult(new TransactionalParticipantResult(TransactionalParticipantState.Ambiguous,
+                    new(Scrinia.Plugin.Abstractions.TransactionalFailureCode.Permanent, "rollback failure", true),
+                    new(reference, "journal", "v1")));
             if (FailRollback) throw new IOException("participant rollback failure");
             RolledBack = true;
             return Task.FromResult(new TransactionalParticipantResult(TransactionalParticipantState.RolledBack, null, null));
@@ -465,11 +596,12 @@ public sealed class MultiMemoryTransactionRecoveryTests
         public string OperationId { get; }
         public string EvidencePath => "notes/evidence";
         internal int CommitCalls { get; private set; }
+        internal int Verifications { get; private set; }
         public Task PrepareAsync(CancellationToken _) => Task.CompletedTask;
         public Task<MultiMemoryCommitStatus> GetCommitStatusAsync(CancellationToken _) =>
             Task.FromResult(MultiMemoryCommitStatus.Unknown);
         public Task CommitAsync(CancellationToken _) { CommitCalls++; return Task.CompletedTask; }
-        public Task VerifyCommittedAsync(CancellationToken _) => Task.CompletedTask;
+        public Task VerifyCommittedAsync(CancellationToken _) { Verifications++; return Task.CompletedTask; }
         public Task RollbackAsync(CancellationToken _) => Task.CompletedTask;
         public Task CleanupAsync(CancellationToken _) => Task.CompletedTask;
     }

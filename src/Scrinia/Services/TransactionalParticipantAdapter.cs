@@ -278,7 +278,7 @@ internal sealed class TransactionalParticipantAdapter : IMultiMemoryParticipantA
         if (_preparedHandle is null && _lifecycleState is TransactionalParticipantLifecycleState.Prepared or TransactionalParticipantLifecycleState.Committed)
             return null;
         Scrinia.Core.TransactionalFailureCode? failureCode = _lastFailure is null ? null : (Scrinia.Core.TransactionalFailureCode)(int)_lastFailure.Code;
-        var evidence = _durableEvidence ?? _lastEvidence;
+        var evidence = _lastEvidence ?? _durableEvidence;
         return new TransactionalParticipantRecoveryState(_transactionId, _operationId, _scope, _address.ToString(),
             _participantIdentity, _contractVersion, _orderingKey, _kind, _capabilities, _payload, _metadata,
             _lifecycleState, _preparedHandle?.Reference, _preparedHandle?.Version, _retryAttempt, _retryElapsedMilliseconds,

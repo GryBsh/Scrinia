@@ -86,6 +86,7 @@ internal sealed record MultiMemoryParticipantRequest
     }
 
     internal MemoryAddress Address { get; }
+    internal string Subject => ParticipantIdentity is null ? MemoryNaming.ResolveAddress(Address).Subject : Address.Value;
     internal string OperationId { get; }
     internal string Kind { get; }
     internal string? TransactionId { get; }
@@ -503,7 +504,7 @@ internal sealed record MultiMemoryAggregateResult
             MultiMemoryParticipantRequest participant = ordered[ordinal].Participant;
             if (participant.ParticipantIdentity is null)
             {
-                string subject = participant.Address.Value[(participant.Address.Value.LastIndexOf('/') + 1)..];
+                string subject = participant.Subject;
                 if (!memoryOutcomesByKey.Remove((subject, participant.OperationId, participant.Kind)))
                     throw InconsistentProjection("Memory participant projection does not match the requested participant set.");
                 MultiMemoryParticipantOutcome outcome = input.MemoryParticipantOutcomes.Single(item => item.Subject == subject && item.OperationId == participant.OperationId && item.Kind == participant.Kind);

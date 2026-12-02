@@ -922,6 +922,7 @@ public sealed partial class FileMemoryStore : IMemoryStore, IDisposable, IAddres
         RecoveryCandidate? candidate = ResolveCandidate(discovery, manifest);
         if (candidate is null)
         {
+            if (!MultiMemoryTransactionRecordCodec.HasCompleteProof(record)) throw new MultiMemoryParticipantMismatchException();
             MultiMemoryParticipantCompletion? proof = record.CompletedParticipants?.FirstOrDefault(completion =>
                 completion.Subject == manifest.Subject && completion.OperationId == manifest.OperationId &&
                 completion.Kind == manifest.Kind);

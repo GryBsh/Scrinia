@@ -349,8 +349,7 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         for (int ordinal = 0; ordinal < ordered.Length; ordinal++)
         {
             var item = ordered[ordinal];
-            string subject = item.ParticipantIdentity is null
-                ? item.Address.Value[(item.Address.Value.LastIndexOf('/') + 1)..] : item.Address.Value;
+            string subject = item.Subject;
             var observation = observations.SingleOrDefault(o => o.Subject == subject && o.OperationId == item.OperationId && o.Kind == item.Kind);
             bool successNeedsProof = outcome is MultiMemoryOutcome.Committed or MultiMemoryOutcome.RolledBack;
             if (item.ParticipantIdentity is null)
@@ -372,9 +371,14 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             var adapter = adapters.SingleOrDefault(a => a.Subject == subject && a.OperationId == item.OperationId && a.Kind == item.Kind);
             if (successNeedsProof && (observation is null || adapter is null)) throw new MultiMemoryParticipantMismatchException();
             var state = record.TransactionalParticipants?.SingleOrDefault(s => s.ParticipantIdentity == item.ParticipantIdentity) ?? adapter?.RecoveryState;
+            bool committed = observation?.Committed == true && state?.LifecycleState == TransactionalParticipantLifecycleState.Committed;
+            bool rolledBack = observation?.RolledBack == true && state?.LifecycleState == TransactionalParticipantLifecycleState.RolledBack;
+            if (successNeedsProof && (state?.QuarantineState != TransactionalQuarantineState.None ||
+                outcome == MultiMemoryOutcome.Committed && !committed || outcome == MultiMemoryOutcome.RolledBack && !rolledBack))
+                throw new MultiMemoryParticipantMismatchException();
             admitted.Add(new(item.ParticipantIdentity, item.OrderingKey!, item.OperationId, item.Kind, true,
-                state?.LifecycleState ?? TransactionalParticipantLifecycleState.Ambiguous, observation?.Committed == true,
-                observation?.RolledBack == true, observation?.EvidencePath ?? state?.EvidenceReference, observation?.Reason, ordinal));
+                state?.LifecycleState ?? TransactionalParticipantLifecycleState.Ambiguous, committed, rolledBack,
+                state?.EvidenceReference ?? observation?.EvidencePath, observation?.Reason, ordinal));
         }
         return MultiMemoryAggregateResult.Create(record.TransactionId, record.Scope, outcome, ordered,
             new(memory, admitted, rejected), failure, warning, evidencePath);
@@ -413,13 +417,16 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         {
             foreach (TransactionalParticipantRecoveryState state in record.TransactionalParticipants ?? [])
             {
+                if (state.Ambiguous || state.QuarantineState == TransactionalQuarantineState.Quarantined)
+                    return RecoveryRequired(record, adapters, MultiMemoryFailure.Ambiguous,
+                        "Quarantined participant evidence requires explicit recovery.", directory);
                 if (participantFactory is null)
                     throw new MultiMemoryParticipantMismatchException();
                 var manifest = new MultiMemoryParticipantManifest(state.Address, state.OperationId, state.Kind);
                 IMultiMemoryParticipantAdapter adapter = await participantFactory.RehydrateAsync(
                     new TransactionalParticipantRehydrationRequest(state, manifest, state.Capabilities), cancellationToken)
                     .ConfigureAwait(false) ?? throw new MultiMemoryParticipantMismatchException();
-                try { ValidateRehydratedAdapter(state, adapter); }
+                try { ValidateRehydratedAdapter(state, adapter, adapter.RecoveryState); }
                 catch { DisposeAdapters([adapter]); throw; }
                 adapters.Add(adapter);
                 if (state.PreparedHandleReference is null)
@@ -634,6 +641,9 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
             try
             {
                 await adapter.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                if (adapter.RecoveryState is { } observed && (observed.LifecycleState != TransactionalParticipantLifecycleState.RolledBack ||
+                    observed.StateMayHaveChanged || observed.Ambiguous || observed.QuarantineState != TransactionalQuarantineState.None))
+                    throw new MultiMemoryParticipantMismatchException();
                 if (afterRollback is not null)
                     latestRecord = await afterRollback(adapter, cancellationToken).ConfigureAwait(false);
                 rolledBack = true;
@@ -848,8 +858,10 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
                 {
                     MultiMemoryTransactionRecord proofRecord = MultiMemoryTransactionRecordCodec.WithCompletionProof(
                         record, completions, DateTimeOffset.UtcNow);
-                    Publish(StoreDirectory(record.Scope), proofRecord,
-                        MultiMemoryTransactionTransition.CompletionProofPublished);
+                    string directory = StoreDirectory(record.Scope);
+                    ThrowIfInjected(MultiMemoryTransactionTransition.CompletionProofPublished,
+                        MultiMemoryTransactionRecordCodec.GetPath(directory));
+                    MultiMemoryTransactionRecordCodec.WriteExpected(directory, record, proofRecord);
                     record = proofRecord;
                 }
             }
@@ -888,13 +900,20 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         IMultiMemoryParticipantAdapter adapter,
         CancellationToken cancellationToken)
     {
-        TransactionalParticipantRecoveryState? state = adapter.RecoveryState;
-        var original = record.TransactionalParticipants?.SingleOrDefault(item =>
-            item.OperationId == adapter.OperationId && item.Kind == adapter.Kind && item.Address == adapter.Subject);
-        if (original is not null) ValidateRehydratedAdapter(original, adapter);
-        else if (state is not null) throw new MultiMemoryParticipantMismatchException();
+        var state = ValidatedCallbackState(record, adapter);
         return state is null ? record : await UpdateParticipantLifecycleAsync(StoreDirectory(record.Scope),
             record, state, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static TransactionalParticipantRecoveryState? ValidatedCallbackState(MultiMemoryTransactionRecord record,
+        IMultiMemoryParticipantAdapter adapter)
+    {
+        var state = adapter.RecoveryState;
+        var original = record.TransactionalParticipants?.SingleOrDefault(item =>
+            item.OperationId == adapter.OperationId && item.Kind == adapter.Kind && item.Address == adapter.Subject);
+        if (original is not null) ValidateRehydratedAdapter(original, adapter, state, afterCallback: true);
+        else if (state is not null) throw new MultiMemoryParticipantMismatchException();
+        return state;
     }
 
     private async Task<MultiMemoryAggregateResult> RollbackBeforeDecisionAsync(MultiMemoryTransactionRecord record, MultiMemoryTransactionRequest request,
@@ -902,7 +921,12 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
     {
         var (outcomes, stateChanged, stateChangeUnknown, failure, _) = await RollBackParticipantsAsync(
             adapters,
-            afterRollback: null,
+            afterRollback: (adapter, _) =>
+            {
+                if (ValidatedCallbackState(record, adapter) is { } observed)
+                    record = MultiMemoryTransactionRecordCodec.WithTransactionalParticipant(record, observed, DateTimeOffset.UtcNow);
+                return Task.FromResult(record);
+            },
             detailFactory: d => d?.ToString(),
             cancellationToken).ConfigureAwait(false);
 
@@ -911,9 +935,14 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
         if (failure is null && stateChangeUnknown) failure = MultiMemoryFailure.Ambiguous;
         if (failure is null)
         {
-            var result = ProjectAggregate(record, adapters, MultiMemoryOutcome.RolledBack, ordered, null, null, null, request);
-            try { DeleteIfPresent(directory, MultiMemoryTransactionTransition.RecordDeleted); return result; }
-            catch (Exception) { failure = MultiMemoryFailure.Cleanup; }
+            try
+            {
+                var result = ProjectAggregate(record, adapters, MultiMemoryOutcome.RolledBack, ordered, null, null, null, request);
+                try { DeleteIfPresent(directory, MultiMemoryTransactionTransition.RecordDeleted); }
+                catch (Exception) { failure = MultiMemoryFailure.Cleanup; }
+                if (failure is null) return result;
+            }
+            catch (MultiMemoryParticipantMismatchException) { failure = MultiMemoryFailure.Ambiguous; }
         }
         return ProjectAggregate(record, adapters, MultiMemoryOutcome.RecoveryRequired, ordered, failure,
             "Pre-decision rollback could not be proven complete.", SafeRecordPath(directory), request);
@@ -990,14 +1019,21 @@ internal sealed class MultiMemoryTransactionCoordinator : IMultiMemoryTransactio
     }
 
     private static void ValidateRehydratedAdapter(TransactionalParticipantRecoveryState state,
-        IMultiMemoryParticipantAdapter adapter)
+        IMultiMemoryParticipantAdapter adapter, TransactionalParticipantRecoveryState? snapshot, bool afterCallback = false)
     {
-        TransactionalParticipantRecoveryState? snapshot = adapter.RecoveryState;
+        if (snapshot is null) throw new MultiMemoryParticipantMismatchException();
+        bool protectedEvidence = afterCallback && snapshot.LifecycleState == TransactionalParticipantLifecycleState.Ambiguous &&
+            snapshot.Ambiguous && snapshot.QuarantineState == TransactionalQuarantineState.Quarantined &&
+            snapshot.LastFailureCode is not null && snapshot.EvidenceReference is not null &&
+            TransactionalParticipantValidation.SafeReference(snapshot.EvidenceReference) &&
+            TransactionalParticipantValidation.SafeReference(snapshot.EvidenceKind!) &&
+            TransactionalParticipantValidation.SafeReference(snapshot.EvidenceVersion!);
         if (adapter.Scope != state.Scope || adapter.Subject != state.Address ||
             adapter.OperationId != state.OperationId || adapter.Kind != state.Kind ||
             !MultiMemoryParticipantOutcome.IsSafeEvidencePath(adapter.EvidencePath) || adapter.EvidencePath != state.EvidenceReference ||
-            snapshot is null || snapshot.EvidenceReference != state.EvidenceReference ||
-            snapshot.EvidenceKind != state.EvidenceKind || snapshot.EvidenceVersion != state.EvidenceVersion ||
+            !protectedEvidence && (snapshot.EvidenceReference != state.EvidenceReference ||
+                snapshot.EvidenceKind != state.EvidenceKind || snapshot.EvidenceVersion != state.EvidenceVersion) ||
+            snapshot.PreparedHandleReference != state.PreparedHandleReference || snapshot.PreparedHandleVersion != state.PreparedHandleVersion ||
             MemoryNaming.ResolveAddress(Models.MemoryAddress.Parse(state.Address)).Scope != state.Scope ||
             snapshot.TransactionId != state.TransactionId || snapshot.Scope != state.Scope ||
             snapshot.Address != state.Address || snapshot.ParticipantIdentity != state.ParticipantIdentity ||

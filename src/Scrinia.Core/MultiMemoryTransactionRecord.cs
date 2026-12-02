@@ -148,10 +148,12 @@ internal static class MultiMemoryTransactionRecordCodec
     private const int MaximumParticipants = 4096;
     private const int MaximumIdentityLength = 512;
 
-    internal static byte[] Serialize(MultiMemoryTransactionRecord record)
+    internal static byte[] Serialize(MultiMemoryTransactionRecord record) => Serialize(record, allowLegacySubset: false);
+
+    private static byte[] Serialize(MultiMemoryTransactionRecord record, bool allowLegacySubset)
     {
         ArgumentNullException.ThrowIfNull(record);
-        Validate(record, record.Scope, null, null);
+        Validate(record, record.Scope, null, null, allowLegacySubset);
         return JsonSerializer.SerializeToUtf8Bytes(record, MultiMemoryTransactionJsonContext.Default.MultiMemoryTransactionRecord);
     }
 
@@ -180,7 +182,7 @@ internal static class MultiMemoryTransactionRecordCodec
             throw new MultiMemoryTransactionRecordException("Coordinator record must be a JSON object.", MultiMemoryFailure.Malformed);
         try
         {
-            Validate(record, expectedScope, recordPath, expectedStoreDirectory);
+            Validate(record, expectedScope, recordPath, expectedStoreDirectory, allowLegacySubset: true);
         }
         catch (MultiMemoryTransactionRecordException exception)
         {
@@ -256,10 +258,14 @@ internal static class MultiMemoryTransactionRecordCodec
                 MultiMemoryFailure.Inconsistent, transactionId: expected.TransactionId, expectedScope: expected.Scope);
         string path = GetPath(scopeDirectory);
         MultiMemoryTransactionRecord current = Read(scopeDirectory, expected.Scope);
-        if (!Serialize(current).AsSpan().SequenceEqual(Serialize(expected)))
+        if (!Serialize(current, allowLegacySubset: true).AsSpan().SequenceEqual(Serialize(expected, allowLegacySubset: true)))
             throw new MultiMemoryTransactionRecordException("Coordinator record changed before replacement.", MultiMemoryFailure.Inconsistent,
                 transactionId: expected.TransactionId, expectedScope: expected.Scope);
-        DurableFile.AtomicWriteAllBytes(path, Serialize(replacement));
+        // A lifecycle checkpoint may carry forward the exact existing legacy subset.
+        // Publishing any different completion set still requires a complete terminal proof.
+        bool carriedForward = expected.CompletedParticipants is { } prior && replacement.CompletedParticipants is { } next &&
+            prior.SequenceEqual(next);
+        DurableFile.AtomicWriteAllBytes(path, Serialize(replacement, allowLegacySubset: carriedForward));
     }
 
     internal static MultiMemoryTransactionRecord Read(string scopeDirectory, string expectedScope,
@@ -304,7 +310,7 @@ internal static class MultiMemoryTransactionRecordCodec
     }
 
     private static void Validate(MultiMemoryTransactionRecord record, string expectedScope,
-        string? recordPath, string? expectedStoreDirectory)
+        string? recordPath, string? expectedStoreDirectory, bool allowLegacySubset)
     {
         if (!string.Equals(record.Format, FormatName, StringComparison.Ordinal))
             throw new MultiMemoryTransactionRecordException("Coordinator record format is unsupported.", MultiMemoryFailure.Malformed);
@@ -353,7 +359,7 @@ internal static class MultiMemoryTransactionRecordCodec
 
         if (record.CompletedParticipants is not null)
         {
-            if (!HasCompleteProof(record))
+            if (!MatchesCompletionEvidence(record, allowLegacySubset))
                 throw new MultiMemoryTransactionRecordException("Coordinator completion proof is inconsistent.", MultiMemoryFailure.Inconsistent);
             foreach (MultiMemoryParticipantCompletion completion in record.CompletedParticipants)
             {
@@ -392,18 +398,26 @@ internal static class MultiMemoryTransactionRecordCodec
             throw new MultiMemoryTransactionRecordException("Coordinator record path is outside its scope.", MultiMemoryFailure.Unsafe);
     }
 
-    internal static bool HasCompleteProof(MultiMemoryTransactionRecord record)
+    internal static bool HasCompleteProof(MultiMemoryTransactionRecord record) =>
+        MatchesCompletionEvidence(record, allowLegacySubset: false);
+
+    private static bool MatchesCompletionEvidence(MultiMemoryTransactionRecord record, bool allowLegacySubset)
     {
-        if (record.State != MultiMemoryTransactionState.Committed || record.CompletedParticipants is not { } completions ||
-            completions.Count != record.Participants.Count + (record.TransactionalParticipants?.Count ?? 0)) return false;
+        if (record.State != MultiMemoryTransactionState.Committed || record.CompletedParticipants is not { } completions)
+            return false;
+        int total = record.Participants.Count + (record.TransactionalParticipants?.Count ?? 0);
+        bool subset = completions.Count < total;
+        if (completions.Count > total || subset && !allowLegacySubset) return false;
         var expected = new Dictionary<(string Subject, string Operation), (string Kind, string? Evidence)>();
         foreach (var ordinary in record.Participants)
             if (!expected.TryAdd((ordinary.Subject, ordinary.OperationId), (ordinary.Kind, null))) return false;
         foreach (var participant in record.TransactionalParticipants ?? [])
         {
             if (participant.TransactionId != record.TransactionId || participant.Scope != record.Scope ||
-                MemoryNaming.ResolveAddress(Models.MemoryAddress.Parse(participant.Address)).Scope != record.Scope ||
-                participant.LifecycleState != TransactionalParticipantLifecycleState.Committed ||
+                MemoryNaming.ResolveAddress(Models.MemoryAddress.Parse(participant.Address)).Scope != record.Scope) return false;
+            // Legacy v1 subset tuples could identify ordinary manifests only.
+            if (subset) continue;
+            if (participant.LifecycleState != TransactionalParticipantLifecycleState.Committed ||
                 participant.PreparedHandleReference is null || participant.QuarantineState != TransactionalQuarantineState.None ||
                 participant.Ambiguous || participant.StateMayHaveChanged || participant.EvidenceReference is null ||
                 !TransactionalParticipantValidation.SafeReference(participant.EvidenceKind!) ||
@@ -415,7 +429,7 @@ internal static class MultiMemoryTransactionRecordCodec
         foreach (var item in completions)
             if (!IsSafeSubject(item.EvidencePath) || !expected.Remove((item.Subject, item.OperationId), out var entry) ||
                 entry.Kind != item.Kind || entry.Evidence is not null && item.EvidencePath != entry.Evidence) return false;
-        return expected.Count == 0;
+        return subset || expected.Count == 0;
     }
 
     private static bool SameParticipants(IReadOnlyList<MultiMemoryParticipantManifest> left, IReadOnlyList<MultiMemoryParticipantManifest> right) =>
