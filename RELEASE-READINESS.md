@@ -1,103 +1,202 @@
-# Scrinia release readiness
+# UNVERIFIED for release — architecture candidate has partial platform evidence
 
-**UNVERIFIED** — assessed 2026-10-10T20:46:18.6475913+00:00. Release target is product/test commit **0db7e7a9900b52cdffc75ce4960aac54e7f6b1fe**, stable **scrinia 0.6.0**, intended tag **v0.6.0**. Comparison foundation is a3dbc5fe1ee378f0c4d53d9833d13080815848a8. This report's later documentation commit is not a newly validated product candidate. Scope is all units in [RELEASE-REQUIREMENTS.md](RELEASE-REQUIREMENTS.md).
+Refreshed **2026-12-02** for stable Scrinia **0.6.0**, all release units, at committed
+product candidate **830818ce866b98aeaffcea18c3a4234b937b6d1e**. The exact candidate passed
+the full Release suite and native Windows validation. **Linux, macOS, a hosted release
+aggregate, and current publication setup remain unverified for this candidate.** This is
+a documentation refresh from retained execution evidence, not a new release-validation run.
+Requirements and verification recipes remain in [RELEASE-REQUIREMENTS.md](RELEASE-REQUIREMENTS.md).
 
-Windows and Linux execution outcomes below are measured at that exact clean detached source, SDK **10.0.203** / runtime **10.0.7**, process **X64**: Windows 10.0.26340 / win-x64 and Ubuntu 24.04.5 LTS / linux-x64. No macOS osx-arm64 lane, exact-SHA eligible seven-artifact remote aggregate, release tag/run authorization or destination ownership evidence exists. These unresolved requirements prevent READY. No requirement is waived or marked N/A.
+Local `main` was fast-forwarded from `eb8f04408bef4be6bfe2f641c2043d429ec14907` to this
+candidate on December 2. The integration record reports no push or publication. Local
+`main` is ahead of the cached `origin/main`; no remote refresh was performed for this
+documentation task. The later cleanup commits are not additional release validation.
 
-The one fresh managed package is **3918006 bytes**, SHA256 **98bb80ecfb64c53b783eaed8e48f57b233a83d2b82a354cdc78b5b2983723ab5**, below the 128 MiB receiving bound. Nuspec names this exact source commit; tool settings expose only scri. Both strict native lanes consume these identical bytes. Packages, manifests, complete logs and actual TRXs are in [docs/reviews/release-readiness/20261010-final-0db7e7a9](docs/reviews/release-readiness/20261010-final-0db7e7a9/portable-transfer-summary.json).
+The architecture candidate changes embedding configuration, legacy persona handling,
+persistence naming and recovery, workspace runtime ownership, and deterministic retry
+timing. The earlier November 29 assessment of `f2c7d89b` is retained below as history;
+its platform results, package hashes and hosted aggregate do **not** validate `830818ce`.
 
-Complete owned native checkout/output retention is **573376430 bytes**, SHA256 **f4ae492c9e8b8e6c59da2ffbdd73107151bb2678edc30d52bf0c96f345834368**, independently matched between native source and retained destination. Native archive artifact transfers likewise match source/destination hashes.
+## Evidence for the committed candidate
 
-## Requirement results
+The retained completion report and exact-revision receipts establish the following on
+Windows with .NET SDK **10.0.203**:
 
-| ID | Classification | Status | Evidence / remaining action |
-| --- | --- | --- | --- |
-| RR-BLD-01 | Required | PASS | Fresh nonincremental build, exact SDK/SHA; build.outcome.json and complete log. |
-| RR-BLD-02 | Required | PASS | 0 warnings/errors; reviewed narrow suppression policy. |
-| RR-TST-01 | Required | PASS | Unfiltered final solution: 5409 passed / 0 failed / 58 skipped across 3 actual TRXs; actual-trx-summary.json/full-skip-reasons.txt. |
-| RR-TST-02 | Required | PASS | Approved isolation/guards, final full suite; native historical set 5 passed / 0 failed / 1 expected Windows-harness skip. |
-| RR-CI-01 | Required | PASS | Tracked topology/source inventory, configured jobs and complete Check-ReleaseContracts. |
-| RR-CI-02 | Required | UNKNOWN | Fresh Windows/Linux local gates recorded; no actual osx-arm64 lane or eligible exact-SHA remote seven-artifact aggregate/run. Obtain native macOS and exact run evidence. |
-| RR-CI-03 | Required | PASS | Exactly seven disk/documented/packaged resources, complete contracts and package-resources.json. |
-| RR-CI-04 | Required | PASS | Actual CS1591 diagnostic build; XML emission/API coverage remains unconfigured. |
-| RR-PKG-01 | Required | PASS | Fresh stable scrinia 0.6.0 nuspec exact source SHA; sole scri command; single-source contracts. |
-| RR-PKG-02 | Required | PASS | 52 managed ZIP entries / seven approved skills; no native/model/workspace/retired payload; actual immutability checks and three fresh native FIFO/socket refusal cases. |
-| RR-PKG-03 | Required | PASS | One fresh pack, 3918006 bytes, SHA256 98bb80ecfb64c53b783eaed8e48f57b233a83d2b82a354cdc78b5b2983723ab5; both native lanes consume exact bytes. |
-| RR-PKG-04 | Required | PASS | Strict Windows trimmed plain/embeddings publishes and six native source/hash/loader proofs. |
-| RR-PKG-05 | Required | PASS | Strict native Linux real Git checkout, native modes/archive/hash/loader/setup/lifecycle; full retained root verified. |
-| RR-PKG-06 | Required | UNKNOWN | No actual macOS osx-arm64 execution evidence; run the exact candidate/package native lane. |
-| RR-PKG-07 | Required | PASS | Both local lanes complete 32-stage package/extracted lifecycle: update, both stdio, real shared operations, installed plugin, immutability/uninstall. |
-| RR-PKG-08 | Required | PASS | Strict Windows ZIP exact members/native hashes, extraction/invocation/setup and manifest. |
-| RR-DOC-01 | Required | PASS | Reviewed bundled version/RID guidance and actual package/extracted plugin discovery; Unix companion guidance corrected. |
-| RR-DOC-02 | Required | PASS | Supplied scoped recovery/documentation review and corrected living source; uncertainty retention distinguished from agent context restore. |
-| RR-REC-01 | Required | PASS | Accepted scoped tracking/config admission, compensation/fault/restart/journal review; corresponding final default tests. |
-| RR-REC-02 | Required | PASS | Accepted bounded bundle/file-entity caller/admission/atomicity/retention review; corresponding final default tests. |
-| RR-COMP-01 | Required | PASS | Accepted strict integrity/body scanner review; final default malformed/empty/LF/CRLF chunk and bundle tests. |
-| RR-API-01 | Required | PASS | Public IMemoryStore base-to-product unchanged, tracked transport/package review, measured workspace/shared local stdio handshakes. |
-| RR-REL-01 | Candidate | UNKNOWN | Stable local identity is consistent; exact commit/Actions/tag/release/NuGet queries establish no eligible remote run or destination authorization. Resolve owner/run/tag/environment approvals. |
-| RR-REL-02 | Candidate | PASS | Approved nested version/RID plugin layout implemented in publisher/runtime/docs and demonstrated by actual Windows/Linux setup; macOS remains PKG-06. |
-| RR-ADV-01 | Advisory | PASS | Current advisory response across 14 projects has zero reported vulnerabilities; no native/unknown vulnerability certification. |
-| RR-ADV-02 | Advisory | PASS | Supplied scoped docs/pipeline/UX polish reviews, accepted five-finding remediation; zero new scoped findings. |
-| RR-ADV-03 | Advisory | PASS | Reviewed monotonic optional-CR scanner and final regression coverage; no performance benchmark or latency threshold claimed. |
+| Check | Recorded result at `830818ce` |
+| --- | --- |
+| `dotnet build Scrinia.sln -c Release` | PASS; zero warnings and errors. The command did not request `--no-incremental`. |
+| `dotnet test Scrinia.sln -c Release --no-build` | PASS; **6,292 passed, zero failed, 58 skipped**, in 1,214.86 seconds. |
+| Release contracts | PASS; exact seven built-in skills, canonical 0.6.0 version, CLI/MCP metadata, and current workflow targets. |
+| `dotnet build Scrinia.sln -c Release -warnaserror:CS1591` | PASS; zero warnings and errors. XML emission and comprehensive public API documentation coverage remain unconfigured. |
+| OpenCode frozen dependency install, typecheck, and plugin tests | PASS; **18 tests passed**, zero failed. |
+| `Validate-Release.ps1 -Rid win-x64` | PASS; **12 top-level stages plus 32 lifecycle stages**, all exit zero. Includes package creation, trimmed ReadyToRun publishes, archives, extracted bundles, setup, native payload checks, and local stdio lifecycle. |
 
-## Executed checks and artifacts
+The full-suite totals comprise Core tests **5,585 passed / 58 skipped**, embeddings
+**76 / 0**, retrieval harness **274 / 0**, LongMemEval V2 worker **76 / 0**, and agent
+benchmark harness **281 / 0**. These are default automated tests; no live benchmark,
+model inference, retrieval-quality, or performance result is claimed.
 
-Commands/arguments, identities, clean postchecks, timings and full logs are retained per stage as *.outcome.json/stdout.log/stderr.log. All available checks ran after the corrected commit; earlier focused composites or source review were not substituted for this unfiltered suite.
+The Windows lane retained these exact bytes. They are local artifacts, not a complete
+three-platform release aggregate:
 
-The mandatory full suite totals **5409 passed / 0 failed / 58 skipped**: Scrinia.Tests **5072 / 0 / 58**, Scrinia.Plugin.Embeddings.Tests **65 / 0 / 0**, and Scrinia.Retrieval.Benchmarks.Tests **272 / 0 / 0**. All three summaries are Completed; total actual result records are **5467**.
-
-| Stage | Exit | Seconds | Started UTC | Ended UTC |
-| --- | --- | --- | --- | --- |
-| audit | 0 | 8.768 | 2026-10-10T20:05:34.0428295Z | 2026-10-10T20:05:42.8097651Z |
-| build | 0 | 46.246 | 2026-10-10T20:02:39.8331351Z | 2026-10-10T20:03:26.0781244Z |
-| contracts | 0 | 3.869 | 2026-10-10T20:40:54.0193162Z | 2026-10-10T20:40:57.8870340Z |
-| full | 0 | 2067.045 | 2026-10-10T20:04:55.1455079Z | 2026-10-10T20:39:22.1896931Z |
-| identity | 0 | 0.538 | 2026-10-10T20:02:36.4289200Z | 2026-10-10T20:02:36.9662077Z |
-| linux | 0 | 392.112 | 2026-10-10T20:04:55.0474471Z | 2026-10-10T20:11:27.1593201Z |
-| pack | 0 | 18.332 | 2026-10-10T20:03:33.6507240Z | 2026-10-10T20:03:51.9821119Z |
-| windows | 0 | 148.874 | 2026-10-10T20:41:38.4247224Z | 2026-10-10T20:44:07.2978779Z |
-| xml | 0 | 45.633 | 2026-10-10T20:39:42.5027219Z | 2026-10-10T20:40:28.1354867Z |
-
-| Actual TRX lane / file | Summary | Passed | Failed | NotExecuted |
-| --- | --- | --- | --- | --- |
-| full-trx / nickd_XEX-BOX-UN_2026-10-10_16_05_34.trx | Completed | 5072 | 0 | 58 |
-| full-trx / nickd_XEX-BOX-UN_2026-10-10_16_38_53.trx | Completed | 65 | 0 | 0 |
-| full-trx / nickd_XEX-BOX-UN_2026-10-10_16_39_09.trx | Completed | 272 | 0 | 0 |
-| linux-native6-trx / _xex-box-un_2026-10-10_16_10_04.trx | Completed | 5 | 0 | 1 |
-| linux-carrier-regression/trx / _xex-box-un_2026-10-10_16_43_44.trx | Completed | 3 | 0 | 0 |
-
-Actual UnitTestResult outcomes are counted; Counters.notExecuted is not trusted. Full-suite skips and their measured reasons are retained in full-skip-reasons.txt and actual-trx-summary.json. Linux CloseAndExitAsync is the expected skip: its fixture explicitly uses powershell.exe and cmd.exe/.cmd; private pwsh is present, and this Windows process harness does not run on Linux. The readable cross-platform C# ProcessRunner/Staging tests remain covered by the final Windows full suite; earlier focused Windows/native proofs remain retained historical evidence. The strict native Linux lifecycle separately measures its actual process/setup/handshake paths; it is not a native unfiltered unit suite.
-
-Of the Windows **58** actual skips, **16** require optional model/vocabulary files and **42** require native Unix/case-sensitive/platform behavior. Final Windows actual PASS explicitly includes EmbeddingsBundleStagingTests.Runner_RejectsIncompleteOutputAfterSuccessfulParentExit (the readable C# process replacement) and GlobalToolInstallTests.CloseAndExitAsync_KillsAndAwaitsTimedOutProcessTree. Exact historical antivirus heuristics/source-path denial authority remain unproven; no security configuration changed.
-
-The controller authorized a separate bounded supplemental exact-SHA native run of only NonRegularCarriersAreRejectedBeforeOpening: **3 passed / 0 failed / 0 skipped**. Its three FIFO/socket negative cases were skipped on Windows; this run directly covers that Important fix without rerunning or changing the completed strict lane. Distinct owned scratch identity, exact filter/command, source hashes, actual TRX and verified same-invocation root archive are retained under linux-carrier-regression. No broader 58-skip expansion was requested or performed.
-
-Supplemental complete root archive: **265169136 bytes**, SHA256 **3fa8d910bf3efeec36c74fcfbae1b60759035edf4aae33da23f9d175306499aa**, source/destination verified.
-
-Windows and Linux lane summaries retain **43 / 43 outcomes**, including **32 / 32 lifecycle stages** respectively: isolated lower-version install/update, workspace/shared local stdio, real shared calls, installed plugin handshake, package/extracted setup, six native loader probes, immutability and uninstall. Exact artifact names, lengths/hashes, members/modes and provenance remain in native lane manifests/evidence. These checks establish the measured Windows/Linux environments; macOS lifecycle remains UNKNOWN under RR-PKG-06/RR-CI-02. These checks are not real GPU quality/inference or native vulnerability certification.
-
-| Artifact | Bytes | SHA256 |
+| Artifact | Bytes | SHA-256 |
 | --- | --- | --- |
-| scrinia-0.6.0-linux-x64-embeddings.tar.gz | 54252225 | af4130bf87ccd201db8877724045f7b361e63572c58cfe6cf0557f964d7a6370 |
-| scrinia-0.6.0-linux-x64-plain.tar.gz | 9506763 | 252331df547f8fff07546b75e45986a6bcd78b6e65de097ad08c20d2514b3df3 |
-| scrinia-0.6.0-win-x64-embeddings.zip | 63780733 | 2fdf4e51adbb812029f2f87fe1ecfadf360445fb065c1a712c71736aca99f075 |
-| scrinia-0.6.0-win-x64-plain.zip | 21731600 | d73e0f125ea3100e82490017d7322023df4f5ef836e701acad4226e39922a134 |
-| scrinia.0.6.0.nupkg | 3918006 | 98bb80ecfb64c53b783eaed8e48f57b233a83d2b82a354cdc78b5b2983723ab5 |
+| `scrinia.0.6.0.nupkg` | 3,976,769 | `564d7fad0746978a95cca627a16cf87ded4998f3af246815144469b12a106836` |
+| `scrinia-0.6.0-win-x64-plain.zip` | 21,947,159 | `af7d6b280e0501cde85e0a5801b8682aee068a6204856135c00caa7a438369e8` |
+| `scrinia-0.6.0-win-x64-embeddings.zip` | 64,018,385 | `a4cf62d3cc9708d23a8f946e0006dfd0cc32fcc4fd18a4575f1e0c21922ea463` |
 
-## Reviewed changes, reconciliation and preserved attempts
+## Local integration and working-tree limits
 
-The controller supplied whole-branch review and one consolidated five-finding fix review: original **0 Critical / 2 Important / 3 Minor**, all five accepted findings addressed, **zero new scoped findings**. Fixes cover shared-search overflow, Unix nonregular carriers, bounded NuGet receiving transport, Unix companion guidance and exact rendered release metadata. UX polish reported zero issues. The later fixture-only review accepted four WorkspaceSetup.Configure additions with zero findings. These are supplied review results, distinct from executor-run gates; review reports and tokens are retained under supplied-task-reports and assessment-reviewer-inventory.csv.
+The December 2 fast-forward preserved 190 unrelated modified files and 37 untracked
+files byte-for-byte. Five overlapping test files carried only line-ending changes;
+their CRLF convention was reapplied to the incoming content. The merged working
+checkout then passed a Release solution build with zero warnings/errors, **86 affected
+tests**, and release contracts. The full suite and Windows release lane were not rerun
+in that dirty checkout. In particular, the preserved benchmark development was compiled,
+but the clean candidate's 6,292 passes do not validate those uncommitted changes.
 
-Original fourteen logical inputs are reconciled by original/final length, SHA256 and actual remediation commits: **seven byte-identical / seven deliberate amendments**. [input-behavior-reconciliation.md](docs/reviews/release-readiness/20261010-final-0db7e7a9/input-behavior-reconciliation.md), active-input-reconciliation.csv and active-input-remediation.diff record preserved behavior. CRLF chunk compatibility and its original regression remain; task-first help, defaults and two local stdio surfaces remain. Original runtime data, 85-entry retired-byte archive, stash, denied-source checkout and unrelated plans remain preserved outside candidate staging.
+Subsequent cleanup and focused benchmark-development checks have their own evidence and
+do not extend the release claim here. Benchmark work remains paused. No live model or
+benchmark run, Linux/macOS lane, publication, or remote configuration change was performed
+as part of this refresh.
 
-The earlier 462117cb candidate's native strict lane passed but its native-six run recorded **4 Passed / 1 Failed / 1 NotExecuted**: MoveFailure read WorkspaceSetup.Root without configuring the fresh fixture. Its Windows full run was explicitly superseded and canceled after **1140.53 s**, exit -1, with no completed TRX; it is **ABORTED**, never PASS. The separate native reproduction at original source recorded fresh single **RED 1 Failed**, corrected single **GREEN 1 Passed**, and corrected full ModelRelocationTests **13 Passed**. Its archive hash is 73dd2efa7a00b3f321adc0cc385107f7943bc19da5c71ba24b135baab93e3ede. Original failure/aborted logs remain under historical-462117cb; reproduction logs/TRXs under fixture-reproduction. The correction was committed before all gates above restarted. No historical failure/antivirus denial causation is inferred.
+## Requirement results for `830818ce`
 
-Original assessment bytes were preserved: RELEASE-READINESS.md 18833 bytes / SHA256 879665c3a2afed15384cdad15e7e4680107fc9fc2ed37d6b994b6e7c8e81b4a1; RELEASE-REQUIREMENTS.md 20848 bytes / SHA256 c93a72e0e9900d25f8be446f15115b64853bafd89cea80715c254b3b15e6885e. Historical source maps and plans are not current gate evidence.
+| Requirement IDs | Classification | Status | Evidence and remaining scope |
+| --- | --- | --- | --- |
+| RR-BLD-01 | Required | PASS | Exact candidate and post-merge Release builds passed. |
+| RR-BLD-02 | Required | UNKNOWN | Recorded builds emitted zero warnings/errors, but the existing forced/nonincremental criterion is not established by their command receipts. |
+| RR-TST-01, RR-TST-02 | Required | PASS | Exact-candidate full suite, including 76 embeddings tests; retained isolation contract. These results exclude later working changes. |
+| RR-CI-01, RR-CI-03, RR-CI-04 | Required | PASS | Current workflow-target/skill/version contracts and exact XML diagnostic build passed locally. |
+| RR-CI-02 | Required | UNKNOWN | Clean-candidate local checks passed; no exact-candidate hosted aggregate or Linux/macOS lane is retained. |
+| RR-PKG-01 through RR-PKG-04, RR-PKG-07, RR-PKG-08 | Required | PASS | Exact version/package contracts and complete Windows package, archive and lifecycle lane. Platform coverage is limited to Windows. |
+| RR-PKG-05, RR-PKG-06 | Required | UNKNOWN | Linux and macOS were not run for this candidate. Earlier candidate results cannot substitute. |
+| RR-DOC-01, RR-DOC-02 | Required | PASS | Windows setup execution and retained scoped architecture/recovery reviews, including documentation corrections. |
+| RR-REC-01, RR-REC-02 | Required | PASS | Reviewed architecture/recovery corrections and exact-candidate regression suite; internal deferred limitation is described below. |
+| RR-COMP-01 | Required | PASS | Encoding sources unchanged from the previously reviewed candidate; current full suite passed. |
+| RR-API-01 | Required | PASS | Reviewed local workspace/shared stdio registrations and current contract/lifecycle checks. |
+| RR-REL-01 | Candidate publication gate | UNKNOWN | Stable 0.6.0 remains selected; new exact-source aggregate and current environment, credentials, ownership, destination and tag checks are outstanding. |
+| RR-REL-02 | Resolved contract | PASS | Windows lane proves explicit bundled-plugin installation into the established version/RID hierarchy; other native lanes remain separate gates. |
+| RR-ADV-01 | Advisory | UNKNOWN | Latest retained NuGet advisory scan is November 29 at the earlier candidate; no current scan was run. |
+| RR-ADV-02 | Advisory | PASS | Scoped architecture and documentation review findings were corrected and independently reviewed; no broader fresh polish review is claimed. |
+| RR-ADV-03 | Advisory | PASS | Encoding sources unchanged from the retained bounded-complexity review; no performance execution claimed. |
 
-## Remaining evidence and next actions
+No gate was waived. The retained evidence contains no unresolved required failure for
+this candidate; the missing required evidence keeps the verdict **UNVERIFIED**.
 
-Run native osx-arm64 validation on the exact product SHA with this package hash, retain complete plain/embeddings lifecycle/artifact evidence, and obtain the exact seven-artifact aggregate from a successful eligible validation run. Read-only external checks on 2026-10-10 observed no exact commit/Actions run, no candidate tag/release or public NuGet package, main not protected/no applicable rules, and checks unavailable. Full responses and exit outcomes are retained; absence establishes neither ownership nor permission. Identify the authorized release owner and verify exact tag/run/environment attestations and destination rights before any publication. Task 6's earlier authorized local merge remains part of the preserved foundation. Subsequent remediation remains on the recovery branch; this final assessment performed no additional merge and no push, dispatch or publication.
+## Review history and evidence locators
 
-API XML coverage remains unconfigured beyond the actual CS1591 diagnostic. Optional GPU/model quality, long benchmarks and unsupported architectures were not run; no new gates are invented. Raw Core exact-byte primitives are not intrinsically NMP validators; the reviewed facade validates, and no active production ImportTopicEntries caller was found. General transaction/marketplace/Markdown indexing/HTTP/public API expansion remain outside this remediation. Checksum/provenance proof is bounded to the tested payload, not authenticity certification.
+The architecture work received whole-branch review followed by targeted corrections and
+independent scoped reviews. At `53f3d255`, the full suite recorded 6,288 passes, two failures
+and 58 skips. The failures were obsolete persona-migration and recovery-precedence test
+expectations. The reviewed test-only correction in `830818ce` preceded the successful
+full rerun above; the failed run is preserved rather than relabeled as passing.
 
-Evidence under docs/reviews is ignored. Transfer the portable manifest's complete subset with these root documents; missing evidence must be reread/rerun rather than assumed. Candidate bundles, complete owned native checkout archives and private pinned runtimes remain under the original SDD evidence authority. The retired archive, primary checkout and stash, and blocked checkout remain at their original locations documented by the supplied authority and foundation provenance inventories. retained-authority-not-copied.csv fingerprints selected execution-tree files omitted from the portable subset; it does not inventory those separately preserved runtime, Git or archive objects. No retained authority was deleted. Personal execution paths in raw logs are diagnostic context, not shared recipes. The final detailed controller report is task-16-report.md in the original SDD, with evidence-manifest.csv. Root audit and report-only commit remain separate controller work.
+A pre-existing internal committed-decision replay limitation remains a nonblocking
+follow-up: an ambiguous commit callback can return a new evidence reference absent from
+the durable journal. The path retains the previous validated reference and protected
+journal. No normally wired mixed-participant factory or public aggregate writer exposes
+that path. This is distinct from the corrected ambiguous rollback-evidence behavior.
+
+Execution records remain in local external evidence bundles, not in the distributed
+repository. The following logical locators identify the inspected records without
+embedding machine-specific paths:
+
+| Evidence bundle | Inspected records |
+| --- | --- |
+| `scrinia-architecture-simplification-20261201` | `completion-report.md`; `final-checks-830818ce/` logs, seven outcome JSON files and revision marker; `native-win-x64-830818ce/lane-artifacts.json`, 12 stage outcomes and lifecycle completion; `preserved-review/` correction and closure reviews. |
+| `scrinia-architecture-local-merge-20261202` | `merge-summary.md`, `merge-result.json`, and `post-merge-{build,tests,contracts}` logs and zero-exit receipts. |
+
+The inspected completion report has SHA-256
+`4cd07de80907384097f8304a2d08a636903ad1dde8100b2f6f427fc3be433068`;
+the merge summary has SHA-256
+`99bf5aa2bde841cdbf873c1a61f32f85e9e762bf55d182e1dd8fc43f606e80c6`.
+Retain these bundles with any release handoff. Missing receipts require revalidation,
+not an assumption that a similarly named run succeeded.
+
+## Next release assessment
+
+For the finalized release source, establish the forced warning-clean build criterion,
+run the maintained Linux and macOS lanes using the same candidate package bytes, and
+obtain the exact-source hosted aggregate. Recheck NuGet advisories, publication settings,
+ownership, destination/tag state and artifact availability before any authorized release.
+The November 29 environment/secret/variable observations below are dated history, not a
+current external-state check. No new tag, push or publication is authorized by this report.
+
+## Historical assessment — November 29, 2026
+
+The following assessment is preserved for candidate `f2c7d89b` only. Its present-tense
+statements describe November 29, including remote `main`, artifact availability and
+publication setup. Its earlier publication recipe does not apply to `830818ce`.
+
+**Historical verdict: UNVERIFIED for publication — technical release gates passed.**
+
+Assessed **2026-11-29** for stable Scrinia **0.6.0**, all release units, at committed candidate **f2c7d89bf10243eb8fd0df487defb7f9f536a0b9**, matching local and remote `main`. **No known code, test, or packaging blocker remains. Publication setup is still incomplete.** This assessment neither authorizes nor executes a release.
+
+The candidate includes the watcher fix and nine regression cases committed on November 25. That seven-file change is the only committed delta from the previously reviewed October 27 candidate. Production sources, release workflows, and packaging inputs have no uncommitted changes. Unrelated dirty tests/benchmark development, memories, and reports are excluded; release the validated artifacts rather than rebuilding from this working tree. Benchmark work remains paused. Nothing was tagged, published, deployed, or committed during this assessment.
+
+### November 29 execution and artifact evidence
+
+- [Checks workflow](https://github.com/GryBsh/Scrinia/actions/runs/45639966573): completed successfully for the exact candidate.
+- [Exact release validation](https://github.com/GryBsh/Scrinia/actions/runs/45639966839): completed successfully for the exact candidate, including Windows x64, Linux x64, macOS ARM64, and aggregate verification.
+- Both runs completed on November 25; their status, source identity, and artifact availability were rechecked on November 29.
+- Downloaded build evidence confirms a fresh nonincremental Release build with **zero warnings and errors**, SDK **10.0.203**, and **6,038 tests passed, zero failed, 22 skipped** across five TRX files. The embeddings suite passed **74/74**, including all nine watcher regressions.
+- Exact skill/version contracts, workspace/shared/plugin protocol checks, native lifecycle/recovery/loader checks, and XML diagnostic build passed. XML emission/API coverage is not configured; that job does not establish comprehensive XML documentation coverage.
+- Refreshed November 29 NuGet advisory scan: **19 projects, no reported vulnerable packages**, including transitive dependencies. An isolated metadata export of the exact candidate was restored because local assets referenced an old checkout location. This covers that Windows dependency graph and NuGet advisories, not every platform-specific graph, native binaries, or unknown vulnerabilities.
+
+Managed package SHA-256: `e9533b7212f54968ec0e17b71a8e832ca28749969fc1f71b20053df9b9964341`.
+
+The aggregate artifact is `validated-release-45639966839-f2c7d89bf10243eb8fd0df487defb7f9f536a0b9`, Actions artifact ID **15037291387**, with archive digest `sha256:13c31b809f43b71f44f2a9a2c2316de3a68583a4d7f08a95900a84ebffbf1d09`. It is available and expires **2027-02-23T14:58:47Z**. Publication must consume these validated bytes. This assessment downloaded the small build evidence, not the full aggregate; the hosted aggregate verified all seven shipping artifacts, and publication preflight must verify downloaded bytes again.
+
+### November 29 publication setup
+
+Live GitHub metadata still shows **zero environments, no repository secrets, and no repository variables**. The authenticated account has administrative access to this personally owned repository; these are observed empty listings, not assumed permission failures. The existing publication workflow requires:
+
+1. Configure the **`release` GitHub environment** and its intended approval settings.
+2. Add **`NUGET_API_KEY`** as a secret available to the publication job.
+3. Set **`SCRINIA_NUGET_OWNER`** to the authorized NuGet owner and **`SCRINIA_NUGET_OWNERSHIP_CONFIRMED`** to `scrinia:<owner>`. Publishing authority must be established by that owner.
+
+These are existing workflow requirements, not additional product changes. See `.github/workflows/release.yml` and `scripts/release/Publish-ValidatedRelease.ps1`. No secret values were requested or read.
+
+When publication is explicitly authorized, create `v0.6.0` at the exact candidate and dispatch publication with revision `f2c7d89bf10243eb8fd0df487defb7f9f536a0b9`, validation run **45639966839**, and version **0.6.0**. The exact tag and read-only preflight are required before publication writes. The tag and GitHub release are currently absent, consistent with the instruction not to publish. They are planned release actions, not missing product tests.
+
+The public NuGet `scrinia` index returned HTTP 404. That does not establish package ownership or publishing authority. No existing 0.6.0 public artifact collision was identified. Main is unprotected and the repository has no rulesets; this observation does not create an additional release gate.
+
+Apple signing/notarization and a completed LongMemEval run are **not established release requirements**. Native macOS functional validation passed without an Apple Developer ID certificate; unsigned-archive Gatekeeper trust is outside that claim.
+
+### November 29 requirement results
+
+Authority and verification recipes remain in [RELEASE-REQUIREMENTS.md](RELEASE-REQUIREMENTS.md); its November 29 section supersedes historical candidate-specific statements.
+
+| Requirement IDs | Classification | Status | Evidence and scope |
+| --- | --- | --- | --- |
+| RR-BLD-01, RR-BLD-02 | Required | PASS | Exact clean Release build, zero warnings/errors; retained build log |
+| RR-TST-01, RR-TST-02 | Required | PASS | Full exact-candidate suite, watcher regressions, unchanged isolation contracts; retained TRX |
+| RR-CI-01 through RR-CI-04 | Required | PASS | Both exact-SHA workflows, tracked targets, contracts, scoped XML diagnostic build |
+| RR-PKG-01 through RR-PKG-08 | Required | PASS | Canonical version, managed package, all native lanes, exact artifact aggregation |
+| RR-DOC-01, RR-DOC-02 | Required | PASS | Unchanged installation/recovery guidance and retained reviews; native setup execution |
+| RR-REC-01, RR-REC-02, RR-COMP-01 | Required | PASS | Unchanged reviewed integrity/recovery implementation and exact-candidate regression suite |
+| RR-API-01 | Required | PASS | Local workspace/shared stdio contracts, package scope, native operations |
+| RR-REL-01 | Candidate publication gate | UNKNOWN | Source/version/artifacts fixed; environment, credentials, and ownership unresolved; tag/authorization remain future release actions |
+| RR-REL-02 | Resolved contract | PASS | Explicit setup installs the bundled plugin into the verified version/RID hierarchy |
+| RR-ADV-01 | Advisory | PASS | Fresh NuGet scan of 19 projects reports no vulnerable packages; platform/native limitations above |
+| RR-ADV-02 | Advisory | PASS | Unchanged reviewed living guidance and retained review-remediation UX evidence; publication setup gap explicitly retained |
+| RR-ADV-03 | Advisory | PASS | Encoder unchanged from retained bounded complexity review; no performance execution claimed |
+
+No gate was waived. No required technical gate failed. The overall publication verdict remains **UNVERIFIED** until the unresolved publication gate is satisfied.
+
+### November 29 review reuse, evidence, and next checks
+
+Reused the completed October 27 code/design and repair reviews for unchanged inputs, plus the independent November 24 seven-file watcher review. No full code/design review was rerun solely for this status request. Previously inventoried policy, workflow, and documentation hashes still match; source delta and dirty-state exclusions were recorded. Fresh checks covered remote source identity, CI, artifact availability, publication configuration, and dependency advisories.
+
+- [Source identity and fingerprints](artifacts/release-readiness-20261129/source-evidence.json)
+- [Hosted CI, artifact, and test evidence](artifacts/release-readiness-20261129/ci-evidence-20261129.json)
+- [Publication metadata](artifacts/release-readiness-20261129/publication-state.json)
+- [Dependency advisory receipt](artifacts/release-readiness-20261129/dependency-advisory-evidence.json)
+- [NuGet scan](artifacts/release-readiness-20261129/nuget-vulnerabilities-20261129.json)
+- [Watcher review](artifacts/opencode-temp-watch-20261124/review.md)
+- [Earlier remediation and review record](docs/superpowers/plans/2026-10-27-confirmed-review-remediation.md)
+
+Pre-refresh documents are preserved under `artifacts/release-readiness-20261129/` with `.before-refresh` suffixes.
+
+Next action: configure the existing publication environment, credential, and ownership settings. Recheck those settings, destination/tag state, and artifact availability immediately before authorized publication. If source or shipping inputs change, run new exact-SHA validation; otherwise reuse the validated bytes and run the publication workflow's preflight. Assessment documents remain uncommitted. Benchmark work remains paused.
