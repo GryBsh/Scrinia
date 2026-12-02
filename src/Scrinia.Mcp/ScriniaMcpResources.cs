@@ -43,7 +43,7 @@ public sealed class ScriniaMcpResources
 
         if (RetiredPersonaPolicy.TargetsPersonaStorage(address))
         {
-            var response = await new ReservedPathDispatcher(tools).DispatchAsync(ReservedPathOperation.Read, address,
+            var response = await new ReservedPathDispatcher(tools).DispatchAsync(ReservedPathOperation.ReadResource, address,
                 new ReservedPathRequest(null, null, false, false), cancellationToken);
             if (response!.IsError) throw new McpException($"[{response.ErrorCode}] {response.Error}");
             return string.Join("\n", response.Info ?? []) + "\n\n" + response.Content;

@@ -14,6 +14,7 @@ internal enum ReservedPathKind
 internal enum ReservedPathOperation
 {
     Read,
+    ReadResource,
     Write,
     Append,
     Delete,
@@ -71,7 +72,7 @@ internal sealed class ReservedPathDispatcher
             return ScriniaMcpTools.RecoveryBlockedResponse(exception);
         }
         catch (AppendStoreException exception) when (exception.Code == AppendStoreErrorCode.RecoveryRequired &&
-            exception.Recovery is not null && operation is ReservedPathOperation.Read or ReservedPathOperation.Delete &&
+            exception.Recovery is not null && operation is ReservedPathOperation.Read or ReservedPathOperation.ReadResource or ReservedPathOperation.Delete &&
             Classify(address) == ReservedPathKind.Agent)
         {
             return ScriniaMcpTools.AppendRecoveryBlockedResponse(exception, "local:agent").WithPath(address.Value);
@@ -147,9 +148,10 @@ internal sealed class ReservedPathDispatcher
         switch (operation)
         {
             case ReservedPathOperation.Read:
+            case ReservedPathOperation.ReadResource:
                 return string.IsNullOrWhiteSpace(subject)
                     ? _tools.ListAgents(cancellationToken)
-                    : await _tools.ReadAgentAsync(subject, cancellationToken);
+                    : await _tools.ReadAgentAsync(subject, operation == ReservedPathOperation.ReadResource, cancellationToken);
             case ReservedPathOperation.List:
             case ReservedPathOperation.Search:
                 return _tools.ListAgents(cancellationToken);

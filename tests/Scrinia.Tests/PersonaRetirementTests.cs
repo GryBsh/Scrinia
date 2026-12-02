@@ -194,6 +194,23 @@ public sealed class PersonaRetirementTests
     }
 
     [Fact]
+    public async Task LongPersonaResourceReturnsFullHistoricalBody()
+    {
+        using var scope = new TestHelpers.StoreScope();
+        string dir = Directory.CreateDirectory(Path.Combine(scope.WorkspaceDir, ".scrinia", "topics", "agent")).FullName;
+        string body = new string('a', 20000) + " END Ω";
+        string file = Path.Combine(dir, "long.nmp2");
+        File.WriteAllText(file, Core.Encoding.Nmp2ChunkedEncoder.Encode(body));
+        byte[] before = File.ReadAllBytes(file);
+        await using var runtime = await Services.WorkspaceRuntimeFactory.OpenAsync(scope.WorkspaceDir, new(false));
+        var resource = new WorkspaceMemoryResources(runtime.Services);
+        string text = await resource.ReadMemory("/ag..ent/long");
+        Assert.Equal(LegacyPersonaInventory.Retired + "\n\n" + body, text);
+        (await new ScriniaMcpTools().MemoryRecall("/agent/long")).Should().NotContain(" END Ω").And.Contain("truncated");
+        Assert.Equal(before, File.ReadAllBytes(file));
+    }
+
+    [Fact]
     public async Task HistoricalResourceAndEmbeddingStartupPreservePersonaCarriers()
     {
         using var scope = new TestHelpers.StoreScope();

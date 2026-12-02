@@ -43,7 +43,7 @@ public sealed partial class ScriniaMcpTools
         return ResponseBuilder.Error(RetiredPersonaPolicy.Message, RetiredPersonaPolicy.ErrorCode);
     }
 
-    internal async Task<McpResponse> ReadAgentAsync(string subject, CancellationToken cancellationToken)
+    internal async Task<McpResponse> ReadAgentAsync(string subject, bool fullResource, CancellationToken cancellationToken)
     {
         if (!FileEntityName.IsValid(subject))
             return ResponseBuilder.Error("Invalid agent config name.", ErrorCodes.InvalidParameter);
@@ -131,9 +131,11 @@ public sealed partial class ScriniaMcpTools
         McpResponse Loaded(LegacyPersonaMember member, string text)
         {
             Budget.RecordAccess(member.Address.Value, text.Length);
+            string? toolContent = fullResource ? null : text;
             var response = matches.Length > 1
-                ? ResponseBuilder.SuccessWithWarning(text).WithInfo(LegacyPersonaInventory.Retired, LegacyPersonaInventory.Overlap)
-                : ResponseBuilder.Success(text).WithInfo(LegacyPersonaInventory.Retired);
+                ? ResponseBuilder.SuccessWithWarning(toolContent).WithInfo(LegacyPersonaInventory.Retired, LegacyPersonaInventory.Overlap)
+                : ResponseBuilder.Success(toolContent).WithInfo(LegacyPersonaInventory.Retired);
+            if (fullResource) response = response with { Content = text };
             return response.WithPath(member.Address.Value).WithAction("loaded");
         }
     }
